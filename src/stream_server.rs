@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Loopback HTTP server for the ad-free player.
+//! Loopback HTTP proxy for the native player.
 //!
-//! The player page, hls.js, and every playlist, segment and subtitle are served from
-//! `http://127.0.0.1:<port>/<secret>/…`. Media requests are forwarded upstream with the
-//! `Referer` / `Origin` headers the CDN expects, which a web page cannot set itself, and HLS
-//! playlists are rewritten so each entry comes back through the proxy. No third-party page is
-//! ever loaded, so there is nothing that can show an ad. This mirrors the website's
-//! `/api/media/proxy` route.
+//! Every playlist, segment and subtitle mpv plays is fetched from
+//! `http://127.0.0.1:<port>/<secret>/…` and forwarded upstream with the `Referer` / `Origin`
+//! headers the CDN expects. HLS playlists are rewritten so each entry comes back through the
+//! proxy too. No third-party page is ever loaded, so there is nothing that can show an ad.
+//! This mirrors the website's `/api/media/proxy` route.
 
 use crate::extractor::{BROWSER_USER_AGENT, Media, StreamKind, infer_kind};
 use reqwest::blocking::Client;
-use serde::Serialize;
 use std::{
     collections::HashMap,
     hash::{BuildHasher, Hasher},
@@ -25,22 +23,11 @@ use std::{
 };
 use url::Url;
 
-const PLAYER_PAGE: &str = include_str!("../assets/player.html");
-const HLS_JS: &[u8] = include_bytes!("../assets/hls.min.js");
 const MAX_SESSIONS: usize = 6;
 const MAX_PLAYLIST_BYTES: u64 = 16 * 1024 * 1024;
 
-/// What the player page needs besides the stream itself.
-pub struct PlayerOptions {
-    pub title: String,
-    pub resume: f64,
-    pub has_next: bool,
-    pub autoplay_next: bool,
-}
-
 struct Session {
     headers: Vec<(String, String)>,
-    page: String,
     subtitles: Vec<String>,
 }
 
@@ -121,69 +108,41 @@ fn random_hex() -> String {
     out
 }
 
-#[derive(Serialize)]
-struct PageConfig<'a> {
-    src: String,
-    kind: StreamKind,
-    title: &'a str,
-    resume: f64,
-    #[serde(rename = "hasNext")]
-    has_next: bool,
-    #[serde(rename = "autoNext")]
-    autoplay_next: bool,
-    subtitles: Vec<PageSubtitle<'a>>,
-    hls: String,
-}
-
-#[derive(Serialize)]
-struct PageSubtitle<'a> {
-    src: String,
-    label: &'a str,
-    lang: &'a str,
-}
-
 impl StreamServer {
     fn base(&self) -> String {
         format!("/{}", self.secret)
     }
 
-    /// Registers `media` and returns the URL of its player page.
-    pub fn open(&self, media: &Media, options: &PlayerOptions) -> String {
+    /// Registers `media` and returns its proxied URL and its subtitles as
+    /// (proxied URL, title, language).
+    pub fn register(&self, media: &Media) -> (String, Vec<(String, String, String)>) {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let base = self.base();
-        let config = PageConfig {
-            src: proxy_href(&base, id, &media.url),
-            kind: media.kind,
-            title: &options.title,
-            resume: options.resume,
-            has_next: options.has_next,
-            autoplay_next: options.autoplay_next,
-            subtitles: media
-                .subtitles
-                .iter()
-                .enumerate()
-                .map(|(index, subtitle)| PageSubtitle {
-                    src: format!("{base}/s/{id}/{index}"),
-                    label: &subtitle.label,
-                    lang: &subtitle.language,
-                })
-                .collect(),
-            hls: format!("{base}/hls.js"),
-        };
-        // Escaping `<` keeps the JSON from ever closing the script element.
-        let json = serde_json::to_string(&config)
-            .unwrap_or_else(|_| "{}".to_owned())
-            .replace('<', "\\u003c");
+        let origin = format!("http://127.0.0.1:{}", self.port);
         let session = Session {
             headers: media.headers.clone(),
-            page: PLAYER_PAGE.replace("/*VORTEX_CONFIG*/null", &json),
             subtitles: media.subtitles.iter().map(|s| s.url.clone()).collect(),
         };
         let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
         sessions.push((id, Arc::new(session)));
         let excess = sessions.len().saturating_sub(MAX_SESSIONS);
         sessions.drain(..excess);
-        format!("http://127.0.0.1:{}{base}/play/{id}", self.port)
+        let subtitles = media
+            .subtitles
+            .iter()
+            .enumerate()
+            .map(|(index, subtitle)| {
+                (
+                    format!("{origin}{base}/s/{id}/{index}"),
+                    subtitle.label.clone(),
+                    subtitle.language.clone(),
+                )
+            })
+            .collect();
+        (
+            format!("{origin}{}", proxy_href(&base, id, &media.url)),
+            subtitles,
+        )
     }
 
     fn session(&self, id: u64) -> Option<Arc<Session>> {
@@ -215,30 +174,6 @@ impl StreamServer {
         let (route, query) = rest.split_once('?').unwrap_or((rest, ""));
         let parts: Vec<&str> = route.trim_start_matches('/').split('/').collect();
         let result = match parts.as_slice() {
-            ["hls.js"] => respond(
-                &mut stream,
-                200,
-                "application/javascript; charset=utf-8",
-                &[("Cache-Control", "max-age=86400".to_owned())],
-                HLS_JS,
-            ),
-            ["play", id] => match id.parse().ok().and_then(|id| self.session(id)) {
-                Some(session) => respond(
-                    &mut stream,
-                    200,
-                    "text/html; charset=utf-8",
-                    &[(
-                        "Content-Security-Policy",
-                        "default-src 'self' blob:; script-src 'self' 'unsafe-inline' blob:; \
-                         style-src 'unsafe-inline'; img-src 'self' data:; \
-                         media-src 'self' blob:; worker-src 'self' blob:; \
-                         connect-src 'self'; frame-src 'none'"
-                            .to_owned(),
-                    )],
-                    session.page.as_bytes(),
-                ),
-                None => respond(&mut stream, 410, "text/plain", &[], b"Expired"),
-            },
             ["m", id] => match id
                 .parse()
                 .ok()

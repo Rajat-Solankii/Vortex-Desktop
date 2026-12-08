@@ -317,6 +317,15 @@ impl Vortex {
         self.reset_view();
     }
 
+    /// Debug builds: skip the profile screens for scripted player checks.
+    #[cfg(debug_assertions)]
+    pub fn debug_profile(&mut self) {
+        if self.profile.is_none() {
+            let id = self.profiles.add("Tester", 0, None);
+            self.activate_profile(id);
+        }
+    }
+
     fn reset_view(&mut self) {
         self.stop_playback();
         self.coming_soon = None;
