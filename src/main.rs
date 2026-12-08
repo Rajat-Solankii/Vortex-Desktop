@@ -1,6 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod account;
 mod catalog;
 mod extractor;
 mod player;
@@ -306,7 +305,6 @@ impl Artwork {
 }
 
 struct Vortex {
-    account: account::Account,
     session_open: bool,
     network: Network,
     art: Artwork,
@@ -468,7 +466,6 @@ impl Vortex {
         );
         let (resolved_sender, resolved) = mpsc::channel();
         Self {
-            account: account::Account::default(),
             session_open: false,
             network: Network::new(&cc.egui_ctx),
             art: Artwork::default(),
@@ -1087,7 +1084,7 @@ impl Vortex {
                                 next = Some(Page::Library);
                             }
                             if nav_action(ui, Icon::Gear, label("Settings"), true)
-                                .on_hover_text("Playback and account settings")
+                                .on_hover_text("Playback and appearance settings")
                                 .clicked()
                             {
                                 next = Some(Page::Settings);
@@ -1787,8 +1784,6 @@ impl eframe::App for Vortex {
     }
 
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
-        // Browsing needs no account, as on the website; signing in only syncs the library.
-        self.account.signed_in(ctx);
         if !self.session_open {
             self.session_open = true;
             self.load_home();
@@ -2397,12 +2392,7 @@ impl Vortex {
             return;
         }
         ui.add_space(16.0);
-        page_header(
-            ui,
-            "Settings",
-            "Playback, appearance, and your optional Vortex account.",
-            |_| {},
-        );
+        page_header(ui, "Settings", "Playback and appearance.", |_| {});
         ui.add_space(22.0);
         let card = |ui: &mut Ui, heading: &str, body: &mut dyn FnMut(&mut Ui)| {
             surface(16, 22).show(ui, |ui| {
@@ -2465,36 +2455,6 @@ impl Vortex {
                 }
             });
         });
-        let mut restored = None;
-        let data = serde_json::json!({
-            "library": self.library,
-            "progress": self.history,
-            "searchHistory": self.search_history,
-            "preferences": self.preferences,
-        });
-        let account = &mut self.account;
-        card(ui, "Vortex account", &mut |ui| {
-            ui.label(muted(
-                "Optional: sign in to back up and restore your library, history and settings.",
-            ));
-            ui.add_space(6.0);
-            restored = account.show(ui, || data.clone());
-        });
-        if let Some(mut data) = restored {
-            if let Ok(library) = serde_json::from_value(data["library"].take()) {
-                self.library = library;
-            }
-            if let Ok(history) = serde_json::from_value(data["progress"].take()) {
-                self.history = history;
-                self.history_offset = 0.0;
-            }
-            if let Ok(search) = serde_json::from_value(data["searchHistory"].take()) {
-                self.search_history = search;
-            }
-            if let Ok(preferences) = serde_json::from_value(data["preferences"].take()) {
-                self.preferences = preferences;
-            }
-        }
     }
 
     fn search_page(&mut self, ui: &mut Ui) {

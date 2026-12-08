@@ -4,12 +4,12 @@
 
 A native Rust desktop app based on the streaming catalog of the Vortex website. It uses egui/eframe for Windows, Linux (X11 and Wayland), and macOS (Apple silicon and Intel).
 
-The app follows the Vortex website's design: the same `#0f0f14` page, Plus Jakarta Sans, white primary buttons, and a floating glass navigation bar with Home, Movies, TV Shows, Anime, Dramas and Genres, plus Search, Library and Settings. In a narrow window the links move into a **Browse** menu with every catalog. Open Search with Ctrl+K on Windows/Linux, ⌘K on macOS, or `/`. Browsing needs no account.
+The app follows the Vortex website's design: the same `#0f0f14` page, Plus Jakarta Sans, white primary buttons, and a floating glass navigation bar with Home, Movies, TV Shows, Anime, Dramas and Genres, plus Search, Library and Settings. In a narrow window the links move into a **Browse** menu with every catalog. Open Search with Ctrl+K on Windows/Linux, ⌘K on macOS, or `/`. There is no account or sign-in.
 
 - **Home** has the website's hero: trending titles with their transparent title logos, **View details** and **Play now**, rotating every 8 seconds. Below it come Continue watching, Streaming hubs, Trending anime, Trending today, Popular movies, Bollywood blockbusters, Coming soon, K-dramas, Top rated TV shows, Turkish series, Chinese series and Filipino favorites, each with **View all**.
 - **Catalog pages** (Movies, TV Shows, Anime, Dramas, Hollywood, Bollywood, K-Drama, Cartoons & Kids, genres and streaming hubs) sort by Popular, Top rated or Newest.
 - **Title pages** show the logo, genres, year, rating and runtime or seasons over the artwork, with Play (or Resume) and Add to library. Series list their seasons and episodes. Trailers and clips, cast and recommendations follow. The player opens below the hero, with a server selector.
-- **Search** searches as you type, with popular and recent searches. **Library** has your watchlist and watch history. **Settings** holds playback and appearance options and the optional Vortex account.
+- **Search** searches as you type, with popular and recent searches. **Library** has your watchlist and watch history. **Settings** holds playback and appearance options.
 - The footer links every catalog and opens the website's DMCA, terms and privacy pages. Set `VORTEX_SITE_URL` (at build time or launch) to point those links at another copy of the website.
 
 Everything uses the Vortex catalog API, the same `/api/tmdb` backend as the Vortex app and website. Library and history are saved on this computer. Chinese, Japanese and Korean titles use an installed system font. The Linux player uses X11 or XWayland. Streaming hubs show US availability.
@@ -68,8 +68,6 @@ The [Desktop builds workflow](.github/workflows/desktop.yml) uses the same scrip
 
 The build setting keeps the URL out of the source files. The installed app’s network requests can reveal the destination, so API access control must be enforced by the server.
 
-Set `VORTEX_ACCOUNT_API_URL` to the HTTPS account service URL ending in `/v1/account` to enable the account panel in Settings. This value can be set at build time or in the launch environment. The panel supports signing in, password reset, and manually saving or restoring user data.
-
 ## Third-party attribution
 
-Vortex Desktop incorporates its app icon from Vortex Mobile, which is built on Nuvio Mobile. Its stream extraction is ported from Vortex Mobile's `VortexMediaExtractor`. The bundled Plus Jakarta Sans font is covered by the [SIL Open Font License](assets/PlusJakartaSans-OFL.txt). The bundled [hls.js](https://github.com/video-dev/hls.js) 1.6.13 is covered by the [Apache License 2.0](assets/hls.js-LICENSE.txt).
+The app icon and logo are the Vortex website's round logo. Its stream extraction is ported from Vortex Mobile's `VortexMediaExtractor`. The bundled Plus Jakarta Sans font is covered by the [SIL Open Font License](assets/PlusJakartaSans-OFL.txt). The bundled [hls.js](https://github.com/video-dev/hls.js) 1.6.13 is covered by the [Apache License 2.0](assets/hls.js-LICENSE.txt).
