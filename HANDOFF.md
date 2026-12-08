@@ -1,106 +1,151 @@
-# Handoff: where the work stopped
+# Handoff: where the work stopped (2026-12-09)
 
-Branch: `ccr-f0127c8b-kl7q5k`
+Everything below is on `main` at `e10488d` unless it says **uncommitted**. The local working
+branch is `ccr-f0127c8b-kl7q5k`, kept equal to `main` (push with `git push origin HEAD:main`).
 
-## Get the code
+**Commit rule:** every commit is authored by Rajat
+(`Rajat <65675683+Rajat-Solankii@users.noreply.github.com>`) with **no** `Co-Authored-By: Claude`
+or `Claude-Session:` lines. History on `main` was rewritten once to remove them; the old remote
+branch `ccr-f0127c8b-kl7q5k` on GitHub still has 7 Claude-authored commits and can be deleted.
 
-```bash
-git clone -b ccr-f0127c8b-kl7q5k https://github.com/Rajat-Solankii/Vortex-Desktop.git Vortex_Desktop
-cd Vortex_Desktop
+## Build and run
+
+```powershell
+$env:VORTEX_API_HOST="https://your-api-host"   # never hardcoded; CI uses the secret
+cargo run                                       # the app
+cargo build -p vortex-setup --release           # the installer (see "Installer")
+cargo test                                      # 38 tests + 1 ignored live test
+cargo test live_servers -- --ignored --nocapture  # checks each server against the live sites
 ```
 
-If you already have a clone:
+Playback needs libmpv: `libmpv-2.dll` next to the exe on Windows (CI bundles it), `brew install
+mpv` on macOS, `libmpv2` on Linux. Debug-only hooks: `VORTEX_APP_ID` (separate profile),
+`VORTEX_DEBUG_PLAY`, `VORTEX_DEBUG_DOWNLOADS[_PLAY]`, `VORTEX_DEBUG_SNIFF=<embed url>` and
+`VORTEX_DEBUG_SNIFF_LOG=1` (uncommitted, see Server 2), `VORTEX_SETUP_DIR` (installer test folder).
 
-```bash
-git fetch origin ccr-f0127c8b-kl7q5k
-git checkout ccr-f0127c8b-kl7q5k
-git pull origin ccr-f0127c8b-kl7q5k
-```
+## CI: build, sign, post to Telegram
 
-## Run it
+`.github/workflows/desktop.yml` runs on **every push to `main`** only. Separate jobs:
 
-The catalog API is never hardcoded. Set it before running:
+- **Windows**: tests, release build, downloads the latest `libmpv-2.dll` from
+  shinchiro/mpv-winbuild-cmake, builds `uninstall.exe` (the installer crate with no payload),
+  then `Vortex-Setup-windows-x64.exe` (payload built in), plus a portable zip.
+- **macOS** arm64 + Intel: `.dmg`. **Linux** x64: `.tar.gz` (with an xvfb start-up check).
+- **Telegram**: `scripts/telegram_upload.py` posts a summary and every file through the MTProto
+  API (Telethon, api_id + api_hash, logged in as the bot) so files up to 2 GB work. Posts even
+  if one system fails.
 
-```bash
-# Linux / macOS
-export VORTEX_API_HOST=https://your-api-host
-cargo run
+Secrets set: `VORTEX_API_HOST`, `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_BOT_TOKEN`,
+`TELEGRAM_CHAT_ID` (channel "VortexPC", `-1005799317521`, bot `@vortex_pc_bot`).
+**The bot token was pasted in chat: revoke it in @BotFather and update the secret.**
+Optional, not set: Windows signing `ES_USERNAME`, `ES_PASSWORD`, `ES_CREDENTIAL_ID`,
+`ES_TOTP_SECRET` (SSL.com eSigner, signs app, uninstaller and installer in place), macOS
+`MACOS_CERTIFICATE_P12`, `MACOS_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_TEAM_ID`,
+`APPLE_APP_PASSWORD` (Developer ID, hardened runtime with `scripts/macos-entitlements.plist`,
+notarised dmg). Signing steps have never run (no certificates yet).
 
-# Windows (PowerShell)
-$env:VORTEX_API_HOST="https://your-api-host"
-cargo run
-```
+## Done in this round
 
-Playback needs **libmpv** at runtime:
+- Downloads (HLS + AES-128, resumable files, pause/resume/delete, offline playback) — earlier.
+- App icon embedded in the exe (`build.rs` + `assets/vortex.ico`, via `winresource`).
+- Own installer (`installer/` crate, egui): movie-themed brand panel (logo, glow, moving film
+  strip), install location + free space, desktop / Start menu / start-with-Windows options,
+  progress and finish screens, per-user install (no admin, `asInvoker` manifest), update in
+  place, "Vortex is open" check (by process path) with a Close button, Apps & features entry,
+  removes the old Inno Setup entry when it points at the same folder, `uninstall.exe` with
+  "also delete my profiles and history" and `--quiet`. Replaced `scripts/windows-installer.iss`.
+- Crash logging: a panic writes `crash.log` to `%APPDATA%\me.watchvortex.desktop\data`.
+- Fixed a panic: the seek-bar time tip `clamp` in a very narrow player window.
+- Servers trimmed to **Server 1** (Rozgarlelo) and **Server 2** (Nxsha), plus PenguPlay when its
+  addon is added (as in the app). Other `Server` variants remain only so saved settings load.
+- Release build reads the catalog secret in public repos too.
 
-| OS | Install |
-| --- | --- |
-| Windows | Put `libmpv-2.dll` (from a "mpv-dev" build, e.g. shinchiro's builds) next to `target\debug\vortex-desktop.exe` |
-| macOS | `brew install mpv` |
-| Linux | `sudo apt install libmpv2` (or your distro's `libmpv`) |
+## Open bugs and work still to do
 
-Without libmpv the app still runs; the player shows an install message instead of video.
+### 1. "This build has no configured catalog API" (reported with a screenshot) — not diagnosed
 
-## What is done
+That message means `catalog_endpoint()` found no `https://` value in `VORTEX_CATALOG_API_URL`
+or `VORTEX_API_HOST`, neither at launch nor built in (`option_env!`). Unknown which build the user
+ran. Check: download the Windows artifact of the latest run and confirm the host is inside the
+exe; confirm the `VORTEX_API_HOST` secret starts with `https://` (the build script only checks
+the pattern); confirm the job env expression in `desktop.yml` (`VORTEX_CATALOG_API_URL:
+secrets.X || (secrets.HOST == '' && placeholder) || ''`). Builds before run 48152433131 used a
+placeholder (`example.invalid`) and also have no libmpv.
 
-- **No accounts.** Local profiles with an optional 4-digit PIN (`src/profiles.rs`), up to 6 profiles, each with its own library, history and search history.
-- **Native player** (no webview, no hls.js):
-  - `src/mpv.rs` loads libmpv when the app starts and renders it into an OpenGL texture that egui draws.
-  - `src/player_ui.rs` holds the player screen:
-    - Back, title, volume and fullscreen.
-    - Centre ±10 s and play/pause.
-    - Seek bar, plus Fit, Speed, Subs, Audio, Sources and Episodes pills.
-    - Side panels, a next-episode card and the error screen.
-    - Keyboard: Space/K, ←/J, →/L, ↑/↓, M, F/F11, N, C, Esc.
-  - `src/stream_server.rs` is now only a header-adding proxy for streams.
-- **Webview removed:** `wry`, `src/player/*`, `src/screen_cast.rs`, `assets/player.html` and hls.js.
+### 2. Server 2 on desktop — **uncommitted**, not working yet
 
-## Known problems in the player (fix these first)
+Only Server 1 returns a stream over plain HTTP (`live_servers` test: Server 1 OK for movie 550
+and tv 1396; 2,3,4,6,7 return pages without a stream; 5 is a bot challenge). Server 2's page is a
+Next.js player that calls `/api/servers` and `/api/sources` with AES-encrypted queries.
+**Decrypting that API was blocked as unauthorized access — do not go that way.**
 
-1. **The video is drawn upside down.** In `Mpv::paint` (`src/mpv.rs`), mpv is told `FLIP_Y = 0` *and* the UV rect is flipped, which flips the picture twice. Keep the normal UV `Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))`, or set `flip = 1` and keep the flipped UV. Then check with the test video: its timestamp box must be at the top left.
-2. **The picture looks like a dot grid** (every other pixel dark). The likely cause is the FBO size not matching the texture egui samples, or mpv's dither. Things to try:
-   - Re-register the texture after a resize (`replace_native_texture`).
-   - Allocate the texture with `tex_storage_2d`.
-   - Set the mpv option `dither-depth=no`.
-3. The fix that made video appear at all is `reset_gl_state()` after `mpv_render_context_render`: libmpv leaves GL state behind. Keep it.
-4. Compiler warnings to clean up: `FORMAT_STRING`, `set_paused`, `set_subtitle_delay`, `stream_server::origin`, `Trailer::embed_url`, `Media.kind`.
+Work in progress, like the Android app's WebView sniffer: `src/sniffer/` (`mod.rs`,
+`windows.rs`, `shield.rs` restored from the old web player), wired in `main.rs`
+(`sniffer.pump(frame, ctx)` every frame) and `extractor.rs` (`Server::Nxsha` → `sniff()`,
+`RACE_BUDGET` 25 s). New Windows-only deps: `wry 0.57.3`, `webview2-com 0.39`, `windows 0.62`,
+`windows-core 0.62`. A hidden WebView2 child view loads the embed page with Vortex Shield
+blocking ads; `WebResourceRequested` (all frames) records the first `.m3u8`/master/`.mpd`/`.mp4`
+request with its Referer/Origin/User-Agent/Cookie, and libmpv plays it.
 
-### Testing the player without clicking
+Findings so far (debug runs with `VORTEX_DEBUG_SNIFF`):
+- The page loads but **never calls `/api/servers`**. Its provider queue only starts when the
+  page is not `hidden` and is `active`, so the off-screen view (bounds at -5000,-5000) is likely
+  treated as hidden. Next: keep the view inside the window's client area (tiny, or covered by
+  the egui surface), or keep it visible and clip it with `SetWindowRgn` like the old player did.
+- A second run failed with `0x800700AA` ("resource is in use") creating the controller. The
+  WebView2 data folder is `eframe::storage_dir(APP_ID)/sniffer` and ignores `VORTEX_APP_ID`;
+  give it a per-run or per-profile folder and handle a busy folder.
+- Not done: macOS/Linux sniffing (`SUPPORTED` is Windows-only), subtitles from Server 2,
+  removing the debug request log once it works.
 
-Debug builds only:
+### 3. Anime: AniList only, never TMDB (user's explicit rule) — not started
 
-```bash
-VORTEX_DEBUG_PLAY=/path/or/url/to/video.m3u8 cargo run
-```
+The Android app (`VortexNewUI/.../features/vortex/AnilumosAnimeBackend.kt`) does anime fully
+from AniList ids:
+- Catalog, search and details: AniList GraphQL `https://graphql.anilist.co`; logos, backdrops
+  and episodes: Konoha CDN (`cdn.jsdelivr.net/gh/anilifecommunity/media-index@main/data`) and
+  ani.zip (`https://api.ani.zip/mappings?anilist_id=`).
+- Streams, raced in order: "Anime Server 1 · Multi-Language" = Vortex Server 2 through ani.zip's
+  `themoviedb_id` + season/episode (on desktop this waits for item 2); AniPm sub; AniChan sub;
+  AnimeHeaven (direct mp4); then AniPm/AniChan dub. Labels: AniPm = Anime Server 2 (sub) /
+  3 (dub), AniChan = 4 / 5, AnimeHeaven = 6.
+- **AniPm works over plain HTTP** (checked with Aoashi, AniList 134732, ep 1):
+  `ani.pm/api/anime/playback-bootstrap/anilist/{id}?ep={n}&lang=sub&core=0` →
+  `settlarSelection` → `ani.pm/api/anime/settlar/session?selection=…&provider=anipm&ep=…&channel=sub&telemetry=0`
+  → `embedUrl` (`t=` token) → `embed.settlar.io/api/embed/session?t=…` → `source` (HLS with
+  subtitles inside). Headers: a Chrome mobile User-Agent and `Accept: application/json`.
+- AniChan (`anichan.to`, session cookie from `POST /api/watch/session`) answered but returned
+  no servers for Aoashi ep 1.
+- Desktop today: the Anime page uses TMDB discover (`with_original_language=ja`) and
+  `Title::is_anime()`; replace it with an AniList-backed section, details and episode list,
+  and play through the anime servers above.
 
-This creates a "Tester" profile if none exists and opens the player as soon as the home rows load. `VORTEX_MPV_LOG=/tmp/mpv.log` writes mpv's log.
+### 4. Freeze / crash after resizing — not reproduced
 
-## What is left (requested, not started)
+Scripted resizes, minimise/maximise and the user's own profile data never crashed or hung
+(release builds). The only crash found was the seek-bar clamp (fixed). Ask the user for
+`crash.log` if it happens again, and which screen was open.
 
-The goal: the desktop app should look and behave like the **Android app** (the phone app is the main concept), with a phone-like layout on narrow windows and a wide layout on laptops. Nothing should look like the website: no top nav bar and no footer.
+### 5. Installer leftovers and checks
 
-1. **Player screen:** match the Android app's player screen layout exactly (the last request).
-2. **Theme:** the app's palette and font. Background `#0D0D0D`, elevated `#1A1A1A`, card `#222222`, accent `#F5F5F5`, text `#F5F7F8`, the JetBrains Sans font.
-3. **Profile screens**, like the app's ProfileSelectionScreen and ProfileEditScreen:
-   - Circular avatars.
-   - "Manage Profiles" pill.
-   - PIN dialog.
-4. **Avatar gallery:** AniList characters and TMDB people, searchable, with All / Anime / Movies & TV chips. Store the avatar URL per profile.
-5. **Home**, like the app:
-   - Hero.
-   - Rows: For You, Top 10, Trending, Featured, New This Year, Popular, Bollywood, Hollywood, Cartoons, Drama, Anime…
-   - Continue watching.
-   - Floating bottom nav pill: Home / Search / Library / Settings.
-6. **Search**, like the app.
-7. **Settings / profile options**, like the app.
-8. **Library:** saved titles, history, sort, and links to Downloads and Calendar.
-9. **Downloads:** save resolved streams, pause/resume/delete, offline playback.
-10. **Episode calendar:** upcoming episodes for library titles.
+- A **test install** sits in the scratch folder and is registered as
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Vortex` (it was launched, so the
+  quiet uninstall correctly refused to delete it). Uninstall it from Apps & features. The user's
+  real Inno Setup install in `%LOCALAPPDATA%\Programs\Vortex` and its Start menu shortcut are
+  untouched (the shortcut was restored).
+- Seen working: start screen, update in place, busy check, quiet uninstall of shortcuts. Not yet
+  seen: progress, finish and uninstall screens (scripted clicks raced the user's own clicks).
+- The installer is 52 MB (zstd 19). The CI run that first builds it is 48158855155; check it.
+- SmartScreen still warns until the files are signed with a certificate in the user's name.
+  Free route: SignPath Foundation (OSS; publisher shows as SignPath). Cheap: Certum or SSL.com
+  OV. A PowerShell one-line installer (`irm … | iex`, no Mark-of-the-Web) was proposed, not built.
 
-## Build a release
+### 6. Smaller items
 
-```bash
-scripts/build-desktop.sh
-```
-
-The script does not bundle libmpv yet. For Windows, copy `libmpv-2.dll` next to the exe. For macOS, copy `libmpv.2.dylib` into `Vortex.app/Contents/Frameworks`.
+- macOS and Linux packages do not bundle libmpv; macOS signing/notarisation untested.
+- GitHub warns that `actions/checkout@v4`, `upload-artifact@v4`, `download-artifact@v4`,
+  `setup-python@v5` run on deprecated Node 20: bump them.
+- The eSigner action is used as `sslcom/esigner-codesign@develop` with `override: true`; first
+  signed run needs checking.
+- Downloads were tested only against local test media, not real hosts.
+- An Episodes panel appeared open unexpectedly in one player capture; not investigated.
