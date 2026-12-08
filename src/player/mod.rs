@@ -21,8 +21,58 @@ type ShieldCallback = Box<dyn FnOnce(Result<(), String>)>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PlayerMode {
+    /// A third-party embed page, kept in check by Vortex Shield.
     Stream,
     Trailer,
+    /// The ad-free Vortex player served by the local stream server.
+    Direct,
+}
+
+/// Something the ad-free player page reported.
+#[derive(Debug, PartialEq)]
+pub enum PlayerEvent {
+    Progress {
+        position: f64,
+        duration: f64,
+    },
+    Playing,
+    Ended,
+    Next,
+    Fullscreen,
+    Escape,
+    Error {
+        message: String,
+        position: f64,
+        /// False when no other stream would help, such as missing system codecs.
+        retry: bool,
+    },
+}
+
+impl PlayerEvent {
+    fn parse(message: &str) -> Option<Self> {
+        let value: serde_json::Value = serde_json::from_str(message).ok()?;
+        let number = |key: &str| value[key].as_f64().filter(|n| n.is_finite()).unwrap_or(0.0);
+        Some(match value["t"].as_str()? {
+            "progress" => Self::Progress {
+                position: number("position"),
+                duration: number("duration"),
+            },
+            "playing" => Self::Playing,
+            "ended" => Self::Ended,
+            "next" => Self::Next,
+            "fullscreen" => Self::Fullscreen,
+            "escape" => Self::Escape,
+            "error" => Self::Error {
+                message: value["message"]
+                    .as_str()
+                    .unwrap_or("Playback failed.")
+                    .to_owned(),
+                position: number("position"),
+                retry: value["retry"].as_bool().unwrap_or(true),
+            },
+            _ => return None,
+        })
+    }
 }
 
 pub struct EmbeddedPlayer {
@@ -35,6 +85,7 @@ pub struct EmbeddedPlayer {
     geometry: Option<(egui::Rect, egui::Rect, f32)>,
     visible: bool,
     mode: PlayerMode,
+    events: Rc<RefCell<Vec<PlayerEvent>>>,
 }
 
 impl EmbeddedPlayer {
@@ -45,6 +96,8 @@ impl EmbeddedPlayer {
         mode: PlayerMode,
     ) -> Result<Option<Self>, String> {
         let builder = WebViewBuilder::new();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let local_origin = crate::stream_server::origin().map(|origin| format!("{origin}/"));
         #[cfg(target_os = "windows")]
         let builder = {
             use wry::WebViewBuilderExtWindows;
@@ -60,16 +113,41 @@ impl EmbeddedPlayer {
             .with_focused(false)
             .with_background_color((0, 0, 0, 255))
             .with_incognito(true)
-            .with_autoplay(mode == PlayerMode::Trailer)
-            .with_navigation_handler(move |url| match mode {
-                PlayerMode::Stream => shield::allows_navigation(&url),
-                PlayerMode::Trailer => url == "about:blank" || allowed_trailer(&url),
+            .with_autoplay(mode != PlayerMode::Stream)
+            .with_navigation_handler({
+                let local_origin = local_origin.clone();
+                move |url| match mode {
+                    PlayerMode::Stream => shield::allows_navigation(&url),
+                    PlayerMode::Trailer => url == "about:blank" || allowed_trailer(&url),
+                    // The ad-free player never leaves the local stream server.
+                    PlayerMode::Direct => {
+                        url == "about:blank"
+                            || local_origin
+                                .as_deref()
+                                .is_some_and(|origin| url.starts_with(origin))
+                    }
+                }
             })
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
             .with_download_started_handler(|_, _| false)
             .with_permission_handler(|_| PermissionResponse::Deny);
         if mode == PlayerMode::Stream {
             builder = builder.with_initialization_script_for_main_only(shield::PAGE_SCRIPT, false);
+        }
+        if mode == PlayerMode::Direct {
+            let (events, repaint) = (Rc::clone(&events), ctx.clone());
+            builder = builder.with_ipc_handler(move |request| {
+                let trusted = local_origin
+                    .as_deref()
+                    .is_some_and(|origin| request.uri().to_string().starts_with(origin));
+                if let Some(event) = trusted
+                    .then(|| PlayerEvent::parse(request.body()))
+                    .flatten()
+                {
+                    events.borrow_mut().push(event);
+                    repaint.request_repaint();
+                }
+            });
         }
 
         #[cfg(target_os = "linux")]
@@ -80,9 +158,7 @@ impl EmbeddedPlayer {
         #[cfg(target_os = "macos")]
         let clip_container = platform::ClipContainer::new(&webview)?;
 
-        let shield_status = Rc::new(RefCell::new(
-            (mode == PlayerMode::Trailer).then_some(Ok(())),
-        ));
+        let shield_status = Rc::new(RefCell::new((mode != PlayerMode::Stream).then_some(Ok(()))));
         if mode == PlayerMode::Stream {
             let report = Rc::clone(&shield_status);
             let repaint = ctx.clone();
@@ -104,6 +180,7 @@ impl EmbeddedPlayer {
             geometry: None,
             visible: false,
             mode,
+            events,
         }))
     }
 
@@ -200,6 +277,20 @@ impl EmbeddedPlayer {
     pub fn ready(&self) -> bool {
         !self.current_url.is_empty()
     }
+
+    pub fn mode(&self) -> PlayerMode {
+        self.mode
+    }
+
+    /// Events the ad-free player reported since the last call.
+    pub fn take_events(&self) -> Vec<PlayerEvent> {
+        std::mem::take(&mut *self.events.borrow_mut())
+    }
+
+    /// Gives keyboard focus to the player so its shortcuts work straight away.
+    pub fn focus(&self) {
+        let _ = self.webview.focus();
+    }
 }
 
 fn allowed_trailer(url: &str) -> bool {
@@ -221,5 +312,35 @@ fn native_bounds(rect: egui::Rect) -> wry::Rect {
     wry::Rect {
         position: wry::dpi::LogicalPosition::new(rect.left() as f64, rect.top() as f64).into(),
         size: wry::dpi::LogicalSize::new(rect.width() as f64, rect.height() as f64).into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PlayerEvent;
+
+    #[test]
+    fn parses_player_page_events() {
+        assert_eq!(
+            PlayerEvent::parse(r#"{"t":"progress","position":61.5,"duration":3600}"#),
+            Some(PlayerEvent::Progress {
+                position: 61.5,
+                duration: 3600.0
+            })
+        );
+        assert_eq!(
+            PlayerEvent::parse(r#"{"t":"error","message":"Gone","position":12}"#),
+            Some(PlayerEvent::Error {
+                message: "Gone".to_owned(),
+                position: 12.0,
+                retry: true
+            })
+        );
+        assert_eq!(
+            PlayerEvent::parse(r#"{"t":"next"}"#),
+            Some(PlayerEvent::Next)
+        );
+        assert_eq!(PlayerEvent::parse(r#"{"t":"unknown"}"#), None);
+        assert_eq!(PlayerEvent::parse("not json"), None);
     }
 }
