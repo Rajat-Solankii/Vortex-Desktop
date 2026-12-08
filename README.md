@@ -1,5 +1,7 @@
 # Vortex Desktop
 
+> **Work in progress.** See [HANDOFF.md](HANDOFF.md) for where the work stopped and what to do next.
+
 **Vortex Desktop is licensed under the GNU General Public License, version 3 only (`GPL-3.0-only`).** The full license is in [LICENSE](LICENSE). Third-party assets and dependencies retain their own licenses.
 
 A native Rust desktop app based on the streaming catalog of the Vortex website. It uses egui/eframe for Windows, Linux (X11 and Wayland), and macOS (Apple silicon and Intel).
@@ -18,7 +20,7 @@ Everything uses the Vortex catalog API, the same `/api/tmdb` backend as the Vort
 
 ### Ad-free playback
 
-Vortex Desktop plays streams in its own player, with no ads, pop-ups, or third-party pages. It uses the stream extraction from the Vortex app (`VortexMediaExtractor`): it reads the server's page over HTTP and finds the direct HLS or MP4 stream, the headers its CDN needs, and any subtitles. A small server on `127.0.0.1` then serves the player page and passes the stream through with those headers. Nothing else is loaded in the player.
+Vortex Desktop plays streams in its own player, with no ads, pop-ups, or third-party pages. It uses the stream extraction from the Vortex app (`VortexMediaExtractor`): it reads the server's page over HTTP and finds the direct HLS or MP4 stream, the headers its CDN needs, and any subtitles. A small server on `127.0.0.1` passes the stream through with those headers, and the built-in native player (libmpv, drawn inside the app window) plays it. There is no web player.
 
 - **Auto** races the servers and plays the first stream found. The server that last worked for a series goes first, then the fastest servers this session. Pick a server to use only that one.
 - Opening a title finds its stream in the background, so Play usually starts at once. Found streams are reused for five minutes.
@@ -34,7 +36,7 @@ Use **Fullscreen** by the player to expand it, then **Exit fullscreen** to retur
 
 Install a current stable Rust toolchain.
 
-- **Windows** requires the MSVC C++ build tools and Windows SDK. Playback requires the Microsoft Edge WebView2 Runtime.
+- **Windows** requires the MSVC C++ build tools and Windows SDK. Playback requires libmpv (`libmpv-2.dll` next to `vortex-desktop.exe`).
 - **macOS** requires the Xcode command-line tools (`xcode-select --install`).
 - **Debian/Ubuntu** requires a working OpenGL driver and desktop libraries. Install the build prerequisites with:
 
@@ -64,7 +66,7 @@ Run the build script from the project directory. On Windows, use Git Bash with t
 bash scripts/build-desktop.sh
 ```
 
-The script runs the Rust tests with the locked dependencies, builds the release, and saves a `.tar.gz` archive under `target/packages`. The archive includes the executable or macOS `Vortex.app`, the GPL license, and the font and hls.js licenses. macOS app bundles are ad hoc signed.
+The script runs the Rust tests with the locked dependencies, builds the release, and saves a `.tar.gz` archive under `target/packages`. The archive includes the executable or macOS `Vortex.app`, the GPL license, and the font license. macOS app bundles are ad hoc signed.
 
 The [Desktop builds workflow](.github/workflows/desktop.yml) uses the same script on pushes to `main`. You can also start it manually on `main` from **Actions → Desktop builds → Run workflow**. The workflow builds Windows x64, Linux x64, macOS Apple silicon, and macOS Intel. Download the packages from the run’s **Artifacts** section. Builds from a public repository use a placeholder endpoint, so those packages cannot load the catalog. For a package with catalog access, build locally with `VORTEX_API_HOST` or `VORTEX_CATALOG_API_URL` set, or configure either one as an Actions secret in a private repository.
 
@@ -72,4 +74,4 @@ The build setting keeps the URL out of the source files. The installed app’s n
 
 ## Third-party attribution
 
-The app icon and logo are the Vortex website's round logo. Its stream extraction is ported from Vortex Mobile's `VortexMediaExtractor`. The bundled Plus Jakarta Sans font is covered by the [SIL Open Font License](assets/PlusJakartaSans-OFL.txt). The bundled [hls.js](https://github.com/video-dev/hls.js) 1.6.13 is covered by the [Apache License 2.0](assets/hls.js-LICENSE.txt).
+The app icon and logo are the Vortex website's round logo. Its stream extraction is ported from Vortex Mobile's `VortexMediaExtractor`. The bundled Plus Jakarta Sans font is covered by the [SIL Open Font License](assets/PlusJakartaSans-OFL.txt).

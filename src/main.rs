@@ -2,9 +2,9 @@
 
 mod catalog;
 mod extractor;
-mod player;
+mod mpv;
+mod player_ui;
 mod profiles;
-mod screen_cast;
 mod stream_server;
 mod style;
 
@@ -14,7 +14,6 @@ use catalog::{
 };
 use eframe::egui::{self, *};
 use extractor::{Extractor, Media, Server, Target};
-use player::{EmbeddedPlayer, PlayerEvent, PlayerMode};
 use profiles::{ProfileData, ProfileScreen, ProfileStore};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -49,19 +48,8 @@ fn main() -> eframe::Result {
         viewport: ViewportBuilder::default()
             .with_app_id(APP_ID)
             .with_inner_size([1380.0, 890.0])
-            .with_min_inner_size([720.0, 480.0])
+            .with_min_inner_size([360.0, 560.0])
             .with_icon(eframe::icon_data::from_png_bytes(ICON).expect("bundled Vortex icon")),
-        #[cfg(target_os = "linux")]
-        event_loop_builder: if std::env::var_os("DISPLAY")
-            .is_some_and(|display| !display.is_empty())
-        {
-            Some(Box::new(|builder| {
-                use winit::platform::x11::EventLoopBuilderExtX11;
-                builder.with_x11();
-            }))
-        } else {
-            None
-        },
         ..Default::default()
     };
     eframe::run_native(
@@ -318,8 +306,6 @@ struct Vortex {
     page_history: Vec<Page>,
     /// The Library page's tab: the watchlist or the watch history.
     library_history: bool,
-    /// Scroll the player into view on the next frame.
-    reveal_player: bool,
     /// Focus the search field once it is shown.
     focus_search: bool,
     /// Where the floating navigation bar was drawn, so the native player stays below it.
@@ -342,11 +328,13 @@ struct Vortex {
     detail: Option<Detail>,
     related_backstack: Vec<Title>,
     playback: Option<Playback>,
-    trailer: Option<TrailerPlayback>,
     player_fullscreen: bool,
     coming_soon: Option<(String, Option<String>)>,
-    web_player: Option<EmbeddedPlayer>,
-    player_surface: Option<(Rect, Rect)>,
+    /// The native player; an error when libmpv couldn't start.
+    mpv: Result<mpv::Mpv, String>,
+    /// Controls stay visible until this moment.
+    controls_until: Instant,
+    player_panel: player_ui::Panel,
     extractor: Arc<Extractor>,
     resolved_sender: mpsc::Sender<(u64, Result<Media, String>)>,
     resolved: mpsc::Receiver<(u64, Result<Media, String>)>,
@@ -376,15 +364,8 @@ struct Playback {
 enum Source {
     /// Looking for a direct stream; the token matches the resolver's reply.
     Resolving(u64),
-    /// Playing in the ad-free Vortex player.
-    Direct { page: String, media: Media },
-    /// Playing the server's own web player behind Vortex Shield.
-    Embed(Server),
-}
-
-struct TrailerPlayback {
-    selected: Trailer,
-    error: Option<String>,
+    /// Playing in the native Vortex player.
+    Playing(Media),
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -418,8 +399,6 @@ impl HistoryEntry {
 struct Preferences {
     autoplay_featured: bool,
     poster_size: PosterSize,
-    /// Play extracted streams in the ad-free Vortex player instead of the servers' web players.
-    direct_playback: bool,
     autoplay_next: bool,
     /// 0 is Auto; otherwise a 1-based index into [`Server::ALL`].
     server: usize,
@@ -430,7 +409,6 @@ impl Default for Preferences {
         Self {
             autoplay_featured: true,
             poster_size: PosterSize::Standard,
-            direct_playback: true,
             autoplay_next: true,
             server: 0,
         }
@@ -484,7 +462,6 @@ impl Vortex {
             logo_requests: HashSet::new(),
             page_history: Vec::new(),
             library_history: false,
-            reveal_player: false,
             focus_search: false,
             nav_rect: None,
             home: home_catalogs()
@@ -536,11 +513,11 @@ impl Vortex {
             detail: None,
             related_backstack: Vec::new(),
             playback: None,
-            trailer: None,
             player_fullscreen: false,
             coming_soon: None,
-            web_player: None,
-            player_surface: None,
+            mpv: Err(String::new()),
+            controls_until: Instant::now(),
+            player_panel: player_ui::Panel::None,
             extractor: Arc::new(Extractor::default()),
             resolved_sender,
             resolved,
@@ -551,6 +528,7 @@ impl Vortex {
             profile_screen: None,
             removed_profiles: Vec::new(),
         };
+        app.mpv = mpv::Mpv::new(cc);
         app.load_profiles(cc.storage);
         app
     }
@@ -903,8 +881,7 @@ impl Vortex {
                             })
                             .or_else(|| seasons.iter().find(|s| s.episode_count > 0))
                             .map(|s| s.season_number);
-                        if self.preferences.direct_playback
-                            && premiere.is_none()
+                        if premiere.is_none()
                             && !detail.title().upcoming()
                             && self.playback.is_none()
                         {
@@ -960,7 +937,7 @@ impl Vortex {
             }
             ctx.request_repaint();
         }
-        let upload_limit = if self.web_player.is_some() { 1 } else { 3 };
+        let upload_limit = if self.playback.is_some() { 1 } else { 3 };
         for _ in 0..upload_limit {
             let Ok((url, image)) = self.network.images.try_recv() else {
                 return;
@@ -1817,24 +1794,27 @@ impl eframe::App for Vortex {
                 ctx.request_repaint_after(deadline.duration_since(now));
             }
         }
-        self.player_surface = None;
+        if let Ok(mpv) = &mut self.mpv {
+            mpv.prepare(frame);
+        }
+        #[cfg(debug_assertions)]
+        self.debug_autoplay(ctx);
         if self.profile_gate(ctx) {
-            self.player_fullscreen = false;
-            self.sync_player(ctx, frame);
+            return;
+        }
+        if self.playback.is_some() {
+            self.nav_rect = None;
+            self.player_screen(ctx);
             return;
         }
         if self.player_fullscreen {
-            self.nav_rect = None;
-            self.fullscreen_player(ctx, frame);
-            return;
+            self.set_player_fullscreen(ctx, false);
         }
         if ctx.input(|input| input.key_pressed(Key::Escape))
             && !Popup::is_any_open(ctx)
             && self.coming_soon.is_none()
         {
-            if self.playback.is_some() || self.trailer.is_some() {
-                self.stop_playback();
-            } else if self.detail.is_some() {
+            if self.detail.is_some() {
                 self.back_from_title();
             } else if self.page != Page::Home && !ctx.wants_keyboard_input() {
                 self.go_back();
@@ -1885,7 +1865,6 @@ impl eframe::App for Vortex {
             });
         self.nav_bar(ctx);
         self.coming_soon_dialog(ctx);
-        self.sync_player(ctx, frame);
     }
 }
 
@@ -1902,7 +1881,6 @@ impl Vortex {
         let (season, episode) = self.resume_episode(&title);
         self.open_title(title.clone());
         self.start_playback(&title, season, episode, ctx);
-        self.reveal_player = true;
     }
 
     fn rail_titles(&self, label: &str) -> &[Title] {
@@ -2302,7 +2280,6 @@ impl Vortex {
         } else if let Some(entry) = resume {
             self.open_title(entry.title.clone());
             self.start_playback(&entry.title, entry.season, entry.episode, ui.ctx());
-            self.reveal_player = true;
         }
     }
 
@@ -2429,14 +2406,6 @@ impl Vortex {
         };
         let preferences = &mut self.preferences;
         card(ui, "Playback", &mut |ui| {
-            ui.checkbox(
-                &mut preferences.direct_playback,
-                "Ad-free Vortex player (recommended)",
-            )
-            .on_hover_text(
-                "Plays the stream itself in Vortex's own player. Turn off to use the \
-                 servers' web players behind Vortex Shield.",
-            );
             ui.checkbox(
                 &mut preferences.autoplay_next,
                 "Play the next episode automatically",
@@ -2773,7 +2742,6 @@ impl Vortex {
             } else if let Some(entry) = resume {
                 self.open_title(entry.title.clone());
                 self.start_playback(&entry.title, entry.season, entry.episode, ui.ctx());
-                self.reveal_player = true;
             }
         } else {
             if self.library.is_empty() {
@@ -3071,14 +3039,10 @@ impl Vortex {
                 .as_ref()
                 .map_or((first_season, 1), |entry| (entry.season, entry.episode));
             self.start_playback(&title, season, episode, ui.ctx());
-            self.reveal_player = true;
         }
 
         let width = ui.available_width();
         let inset = gutter(width);
-        let ready = self.web_player.as_ref().is_some_and(EmbeddedPlayer::ready);
-        let screen = ui.ctx().content_rect().height();
-        let mut player = None;
         let mut episodes = (None, None);
         let mut extras = ExtraActions::default();
         let mut retry_details = false;
@@ -3095,20 +3059,6 @@ impl Vortex {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 9.0;
                 let detail = self.detail.as_mut().expect("open detail page");
-                if self.playback.is_some() {
-                    player = Some(player_section(
-                        ui,
-                        &title,
-                        self.playback.as_ref(),
-                        &mut self.preferences.server,
-                        &mut self.art,
-                        &self.network,
-                        ready && self.playback.is_some(),
-                        &mut self.reveal_player,
-                        screen,
-                    ));
-                    ui.add_space(36.0);
-                }
                 match &detail.metadata {
                     Load::Failed(error) => {
                         retry_details = status(ui, error, true);
@@ -3125,14 +3075,7 @@ impl Vortex {
                     episodes = episodes_section(ui, detail, &mut self.art, &self.network, active);
                     ui.add_space(36.0);
                 }
-                extras = detail_extras(
-                    ui,
-                    detail,
-                    &mut self.art,
-                    &self.network,
-                    self.trailer.as_ref(),
-                    ready && self.trailer.is_some(),
-                );
+                extras = detail_extras(ui, detail, &mut self.art, &self.network);
                 let heading = if title.kind() == Kind::Tv {
                     "Recommended TV shows"
                 } else {
@@ -3168,47 +3111,8 @@ impl Vortex {
                 }
             });
 
-        self.player_surface = if self.trailer.is_some() {
-            extras.surface
-        } else {
-            player.as_ref().map(|player| (player.rect, player.clip))
-        };
-        if let Some(player) = &player {
-            if player.stop {
-                self.stop_playback();
-            }
-            if player.use_web_player {
-                let server = self
-                    .preferences
-                    .chosen_server()
-                    .unwrap_or(Server::Rozgarlelo);
-                if let Some(playback) = &mut self.playback {
-                    playback.source = Source::Embed(server);
-                    playback.error = None;
-                    self.web_player = None;
-                }
-            }
-            if player.fullscreen {
-                self.set_player_fullscreen(ui.ctx(), true);
-            }
-            if let Some((season, episode)) = player.restart {
-                self.start_playback(&title, season, episode, ui.ctx());
-            }
-        }
-        if extras.fullscreen {
-            self.set_player_fullscreen(ui.ctx(), true);
-        }
-        if extras.close {
-            self.stop_playback();
-        }
         if let Some(trailer) = extras.selected {
-            self.stop_playback();
-            self.trailer = Some(TrailerPlayback {
-                selected: trailer,
-                error: None,
-            });
-            self.player_surface = None;
-            ui.ctx().request_repaint();
+            ui.ctx().open_url(OpenUrl::new_tab(trailer.watch_url()));
         }
         if retry_recommendations {
             self.load_recommendations();
@@ -3222,7 +3126,6 @@ impl Vortex {
             self.select_season(season);
         } else if let Some((season, episode)) = episodes.0 {
             self.start_playback(&title, season, episode, ui.ctx());
-            self.reveal_player = true;
         }
     }
 
@@ -3448,167 +3351,11 @@ fn detail_facts(ui: &Ui, title: &Title, width: f32) -> std::sync::Arc<Galley> {
     ui.painter().layout_job(job)
 }
 
-struct PlayerActions {
-    rect: Rect,
-    clip: Rect,
-    restart: Option<(u32, u32)>,
-    stop: bool,
-    fullscreen: bool,
-    use_web_player: bool,
-}
-
 fn server_name(index: usize) -> &'static str {
     index
         .checked_sub(1)
         .and_then(|index| Server::ALL.get(index))
         .map_or("Auto · Fastest server", |server| server.label())
-}
-
-/// The player below the hero while something plays.
-#[allow(clippy::too_many_arguments)]
-fn player_section(
-    ui: &mut Ui,
-    title: &Title,
-    playback: Option<&Playback>,
-    server: &mut usize,
-    art: &mut Artwork,
-    network: &Network,
-    ready: bool,
-    reveal: &mut bool,
-    screen: f32,
-) -> PlayerActions {
-    let active = playback.map(|playback| playback.episode);
-    let mut restart = None;
-    let mut stop = false;
-    let mut fullscreen = false;
-    let mut use_web_player = false;
-    let heading = ui
-        .horizontal(|ui| {
-            ui.set_width(ui.available_width());
-            section_heading(ui, "Now playing", 22.0);
-            if let (Some((season, episode)), Kind::Tv) = (active, title.kind()) {
-                ui.label(
-                    RichText::new(format!("Season {season} · Episode {episode}"))
-                        .size(15.0)
-                        .color(MUTED),
-                );
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                stop = pill(ui, "Stop", false, 32.0, 13.0).clicked();
-                fullscreen = pill(ui, "Fullscreen", false, 32.0, 13.0)
-                    .on_hover_text("Fill the display with the player")
-                    .clicked();
-                screen_cast::button(ui);
-                let previous = *server;
-                ComboBox::from_id_salt("watch server")
-                    .width(200.0)
-                    .selected_text(server_name(*server))
-                    .show_ui(ui, |ui| {
-                        for index in 0..=Server::ALL.len() {
-                            ui.selectable_value(server, index, server_name(index));
-                        }
-                    });
-                if previous != *server {
-                    // Switch straight away, carrying on from the same position.
-                    restart = active;
-                }
-                match playback.map(|state| &state.source) {
-                    Some(Source::Direct { media, .. }) if ready => {
-                        ui.label(
-                            RichText::new(format!("Ad-free · {}", media.server.short_label()))
-                                .font(semibold(12.5))
-                                .color(SOFT_TEXT),
-                        );
-                    }
-                    Some(Source::Embed(_)) if ready => {
-                        ui.label(
-                            RichText::new("Web player · Vortex Shield on")
-                                .font(semibold(12.5))
-                                .color(SOFT_TEXT),
-                        );
-                    }
-                    _ => {}
-                }
-            });
-        })
-        .response
-        .rect;
-    ui.add_space(14.0);
-    let available = ui.available_width();
-    let max_height = (screen - NAV_HEIGHT - 140.0).max(260.0);
-    let width = available.min(max_height * 16.0 / 9.0);
-    let (row, _) = ui.allocate_exact_size(vec2(available, width * 9.0 / 16.0), Sense::hover());
-    let rect = Rect::from_center_size(row.center(), vec2(width, width * 9.0 / 16.0));
-    if std::mem::take(reveal) {
-        ui.scroll_to_rect(
-            Rect::from_min_max(heading.min - vec2(0.0, NAV_HEIGHT + 8.0), rect.max),
-            Some(Align::Min),
-        );
-    }
-    let painter = ui.painter().clone();
-    painter.rect_filled(rect, 16, Color32::BLACK);
-    if !ready {
-        if let Some(image) = art.get(network, ui.is_rect_visible(rect), title.backdrop()) {
-            cover(&painter, rect, image, 16);
-        }
-        painter.rect_filled(rect, 16, Color32::from_black_alpha(185));
-        if let Some(state) = playback
-            && let Some(error) = state.error.as_deref()
-        {
-            let controls =
-                Rect::from_center_size(rect.center(), vec2((width - 32.0).min(480.0), 130.0));
-            let mut child = ui.new_child(
-                UiBuilder::new()
-                    .id_salt("player status")
-                    .max_rect(controls)
-                    .layout(Layout::top_down(Align::Center)),
-            );
-            if status(&mut child, error, true) {
-                restart = active;
-            }
-            if !matches!(state.source, Source::Embed(_)) {
-                child.add_space(6.0);
-                use_web_player = pill(
-                    &mut child,
-                    "Use web player (Vortex Shield)",
-                    false,
-                    32.0,
-                    13.0,
-                )
-                .on_hover_text("Plays the server's own page, with ads blocked by Vortex Shield")
-                .clicked();
-            }
-        } else if let Some(state) = playback {
-            let message = if matches!(state.source, Source::Resolving(_)) {
-                "Finding the fastest ad-free stream…"
-            } else {
-                "Starting player…"
-            };
-            let controls = Rect::from_center_size(rect.center(), vec2(330.0, 36.0));
-            let mut child = ui.new_child(
-                UiBuilder::new()
-                    .id_salt("player startup")
-                    .max_rect(controls)
-                    .layout(Layout::left_to_right(Align::Center)),
-            );
-            loading(&mut child, message);
-        }
-    }
-    painter.rect_stroke(
-        rect,
-        16,
-        Stroke::new(1.0_f32, Color32::from_white_alpha(14)),
-        StrokeKind::Inside,
-    );
-    PlayerActions {
-        rect: rect.shrink(1.0),
-        clip: ui.clip_rect(),
-        restart,
-        stop,
-        fullscreen,
-        use_web_player,
-    }
 }
 
 /// Seasons and the selected season's episodes. Returns an episode to play and a season to show.
@@ -3691,9 +3438,6 @@ fn episodes_section(
 #[derive(Default)]
 struct ExtraActions {
     selected: Option<Trailer>,
-    surface: Option<(Rect, Rect)>,
-    close: bool,
-    fullscreen: bool,
 }
 
 /// "Trailers and clips" and "Cast", as on the website's title page.
@@ -3702,20 +3446,16 @@ fn detail_extras(
     detail: &Detail,
     art: &mut Artwork,
     network: &Network,
-    active: Option<&TrailerPlayback>,
-    ready: bool,
 ) -> ExtraActions {
     let mut actions = ExtraActions::default();
     let Load::Ready(details) = &detail.metadata else {
         return actions;
     };
-    let width = ui.available_width();
     if let Some(videos) = details
         .videos
         .as_ref()
         .filter(|videos| !videos.results.is_empty())
     {
-        let heading = ui.cursor().min;
         detail_rail(ui, "trailers", "Trailers and clips", 272.0, |ui| {
             for trailer in &videos.results {
                 if trailer_card(ui, art, network, trailer) {
@@ -3723,58 +3463,6 @@ fn detail_extras(
                 }
             }
         });
-        if actions.selected.is_some() && heading.y < ui.clip_rect().top() + NAV_HEIGHT {
-            ui.scroll_to_rect(
-                Rect::from_min_size(heading - vec2(0.0, NAV_HEIGHT + 8.0), vec2(1.0, 1.0)),
-                Some(Align::Min),
-            );
-        }
-        if let Some(active) = active {
-            ui.add_space(14.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.label(label(&active.selected.name, 16.0));
-                actions.close = pill(ui, "Close trailer", false, 30.0, 13.0).clicked();
-                actions.fullscreen = pill(ui, "Fullscreen", false, 30.0, 13.0).clicked();
-                if pill(ui, "Open on YouTube ↗", false, 30.0, 13.0).clicked() {
-                    ui.ctx()
-                        .open_url(OpenUrl::new_tab(active.selected.watch_url()));
-                }
-            });
-            ui.add_space(8.0);
-            let trailer_width = width.min(1100.0);
-            let (rect, _) = ui.allocate_exact_size(
-                vec2(trailer_width, trailer_width * 9.0 / 16.0),
-                Sense::hover(),
-            );
-            let clip = ui.clip_rect();
-            ui.painter().rect(
-                rect,
-                16,
-                Color32::BLACK,
-                Stroke::new(1.0_f32, BORDER),
-                StrokeKind::Inside,
-            );
-            actions.surface = Some((rect.shrink(1.0), clip));
-            if !ready {
-                let mut overlay = ui.new_child(
-                    UiBuilder::new()
-                        .id_salt("trailer status")
-                        .max_rect(Rect::from_center_size(
-                            rect.center(),
-                            vec2(trailer_width.min(420.0), 40.0),
-                        ))
-                        .layout(Layout::top_down(Align::Center)),
-                );
-                if let Some(error) = &active.error {
-                    if status(&mut overlay, error, true) {
-                        actions.selected = Some(active.selected.clone());
-                    }
-                } else {
-                    loading(&mut overlay, "Loading trailer…");
-                }
-            }
-        }
         ui.add_space(40.0);
     }
     if let Some(credits) = details
@@ -4303,10 +3991,6 @@ impl Vortex {
             ctx.request_repaint();
             return;
         }
-        if self.trailer.is_some() {
-            self.stop_playback();
-            self.player_surface = None;
-        }
         let previous = self
             .history
             .iter()
@@ -4343,21 +4027,17 @@ impl Vortex {
         ctx.request_repaint();
     }
 
-    /// Looks for an ad-free stream for the current playback on a worker thread, or opens the
-    /// server's web player when direct playback is turned off.
+    /// Looks for an ad-free stream for the current playback on a worker thread.
     fn find_stream(&mut self, ctx: &Context) {
         let token = self.token();
         let chosen = self.preferences.chosen_server();
-        let direct = self.preferences.direct_playback;
         let Some(playback) = &mut self.playback else {
             return;
         };
         playback.error = None;
         // The old video stops at once instead of playing on while the next one loads.
-        self.web_player = None;
-        if !direct {
-            playback.source = Source::Embed(chosen.unwrap_or(Server::Rozgarlelo));
-            return;
+        if let Ok(mpv) = &mut self.mpv {
+            mpv.stop();
         }
         playback.source = Source::Resolving(token);
         let (extractor, sender, ctx) = (
@@ -4373,46 +4053,26 @@ impl Vortex {
         });
     }
 
+    /// Plays `media` in the native player, through the local stream proxy that adds the
+    /// headers its CDN expects.
     fn open_direct(&mut self, media: Media, ctx: &Context) {
-        let has_next = self.next_episode().is_some();
         let Some(playback) = &mut self.playback else {
             return;
         };
-        let title = playback.title.name().to_owned();
-        let name = if playback.title.kind() == Kind::Tv {
-            let (season, episode) = playback.episode;
-            let episode_name = self
-                .detail
-                .as_ref()
-                .filter(|detail| detail.season == Some(season))
-                .and_then(|detail| match &detail.episodes {
-                    Load::Ready(episodes) => episodes
-                        .iter()
-                        .find(|item| item.episode_number == episode)
-                        .map(|item| item.name.clone()),
-                    _ => None,
-                })
-                .filter(|name| !name.is_empty());
-            match episode_name {
-                Some(episode_name) => format!("{title} · S{season} E{episode} · {episode_name}"),
-                None => format!("{title} · S{season} E{episode}"),
+        let mpv = match &mut self.mpv {
+            Ok(mpv) => mpv,
+            Err(error) => {
+                playback.error = Some(player_ui::missing_mpv(error));
+                return;
             }
-        } else {
-            title
         };
         match stream_server::server() {
             Ok(server) => {
-                let page = server.open(
-                    &media,
-                    &stream_server::PlayerOptions {
-                        title: name,
-                        resume: playback.resume,
-                        has_next,
-                        autoplay_next: self.preferences.autoplay_next,
-                    },
-                );
-                playback.source = Source::Direct { page, media };
+                let (url, subtitles) = server.register(&media);
+                mpv.load(&url, playback.resume, subtitles);
+                playback.source = Source::Playing(media);
                 playback.error = None;
+                self.controls_until = Instant::now() + Duration::from_secs(3);
             }
             Err(error) => playback.error = Some(error),
         }
@@ -4456,103 +4116,12 @@ impl Vortex {
             .map(|next| (next, 1))
     }
 
-    fn handle_player_events(&mut self, events: Vec<PlayerEvent>, ctx: &Context) {
-        for event in events {
-            match event {
-                PlayerEvent::Progress { position, duration } => {
-                    let Some(playback) = &mut self.playback else {
-                        continue;
-                    };
-                    playback.resume = position;
-                    let key = playback.title.key();
-                    let (season, episode) = playback.episode;
-                    if let Some(entry) = self.history.iter_mut().find(|entry| {
-                        entry.title.key() == key
-                            && entry.season == season
-                            && entry.episode == episode
-                    }) {
-                        entry.position = position;
-                        entry.duration = duration;
-                    }
-                }
-                PlayerEvent::Playing => {}
-                PlayerEvent::Ended => {
-                    if let Some(playback) = &mut self.playback {
-                        playback.resume = 0.0;
-                    }
-                }
-                PlayerEvent::Next => {
-                    let next = self.next_episode();
-                    let title = self
-                        .playback
-                        .as_ref()
-                        .map(|playback| playback.title.clone());
-                    if let (Some((season, episode)), Some(title)) = (next, title) {
-                        if self
-                            .detail
-                            .as_ref()
-                            .is_some_and(|d| d.season != Some(season))
-                        {
-                            self.select_season(season);
-                        }
-                        self.start_playback(&title, season, episode, ctx);
-                    }
-                }
-                PlayerEvent::Fullscreen => {
-                    self.set_player_fullscreen(ctx, !self.player_fullscreen);
-                }
-                PlayerEvent::Escape => {
-                    if self.player_fullscreen {
-                        self.set_player_fullscreen(ctx, false);
-                    }
-                }
-                PlayerEvent::Error {
-                    message,
-                    position,
-                    retry,
-                } => {
-                    let auto = self.preferences.chosen_server().is_none();
-                    let Some(playback) = &mut self.playback else {
-                        continue;
-                    };
-                    if position > 0.0 {
-                        playback.resume = position;
-                    }
-                    let Source::Direct { media, .. } = &playback.source else {
-                        continue;
-                    };
-                    let media = media.clone();
-                    if !retry {
-                        playback.error = Some(message);
-                        self.web_player = None;
-                        continue;
-                    }
-                    // Another CDN mirror of the same server first, then (on Auto) the next server.
-                    if let Some(alternate) = self.extractor.alternate(&media.embed_url, &media.url)
-                    {
-                        self.web_player = None;
-                        self.open_direct(alternate, ctx);
-                    } else {
-                        self.extractor.invalidate(&media);
-                        if auto {
-                            playback.failed.push(media.server);
-                            self.find_stream(ctx);
-                        } else {
-                            playback.error = Some(format!(
-                                "{message} Try Auto or another server, or use the web player."
-                            ));
-                            self.web_player = None;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     fn stop_playback(&mut self) {
-        self.web_player = None;
+        if let Ok(mpv) = &mut self.mpv {
+            mpv.stop();
+        }
         self.playback = None;
-        self.trailer = None;
+        self.player_panel = player_ui::Panel::None;
     }
 
     fn coming_soon_dialog(&mut self, ctx: &Context) {
@@ -4596,153 +4165,6 @@ impl Vortex {
         self.player_fullscreen = fullscreen;
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(fullscreen));
         ctx.request_repaint();
-    }
-
-    fn fullscreen_player(&mut self, ctx: &Context, frame: &eframe::Frame) {
-        if ctx.input(|input| input.key_pressed(Key::Escape) || input.key_pressed(Key::F11))
-            || (self.playback.is_none() && self.trailer.is_none())
-        {
-            self.set_player_fullscreen(ctx, false);
-            return;
-        }
-        let mut close = false;
-        TopBottomPanel::top("fullscreen player controls")
-            .frame(
-                Frame::new()
-                    .fill(PANEL)
-                    .inner_margin(Margin::symmetric(14, 5)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    close = ui.button("Exit fullscreen").clicked();
-                    screen_cast::button(ui);
-                });
-            });
-        if close {
-            self.set_player_fullscreen(ctx, false);
-            return;
-        }
-        CentralPanel::default()
-            .frame(Frame::NONE.fill(BACKGROUND))
-            .show(ctx, |ui| {
-                let rect = ui.max_rect();
-                self.player_surface = Some((rect, ui.clip_rect()));
-                if let Some(error) = self
-                    .playback
-                    .as_ref()
-                    .and_then(|video| video.error.as_deref())
-                    .or_else(|| {
-                        self.trailer
-                            .as_ref()
-                            .and_then(|video| video.error.as_deref())
-                    })
-                {
-                    status(ui, error, false);
-                } else if self
-                    .playback
-                    .as_ref()
-                    .is_some_and(|video| matches!(video.source, Source::Resolving(_)))
-                {
-                    loading(ui, "Finding the fastest ad-free stream…");
-                }
-            });
-        self.sync_player(ctx, frame);
-    }
-
-    fn sync_player(&mut self, ctx: &Context, frame: &eframe::Frame) {
-        let video = if let Some(playback) = &mut self.playback {
-            match &playback.source {
-                Source::Resolving(_) => {
-                    self.web_player = None;
-                    return;
-                }
-                Source::Direct { page, .. } => {
-                    Some((page.clone(), &mut playback.error, PlayerMode::Direct))
-                }
-                Source::Embed(server) => Some((
-                    server.embed_url(&playback.target),
-                    &mut playback.error,
-                    PlayerMode::Stream,
-                )),
-            }
-        } else {
-            self.trailer.as_mut().map(|trailer| {
-                (
-                    trailer.selected.embed_url(),
-                    &mut trailer.error,
-                    PlayerMode::Trailer,
-                )
-            })
-        };
-        let (Some((source, playback_error, mode)), Some((rect, clip))) =
-            (video, self.player_surface)
-        else {
-            self.web_player = None;
-            return;
-        };
-        if playback_error.is_some() {
-            self.web_player = None;
-            return;
-        }
-        if self
-            .web_player
-            .as_ref()
-            .is_some_and(|player| player.mode() != mode)
-        {
-            self.web_player = None;
-        }
-        // The native child sits above egui. Hide it temporarily while a menu overlaps it.
-        let visible = if Popup::is_any_open(ctx) {
-            Rect::NOTHING
-        } else if let Some(nav) = self.nav_rect.filter(|_| !self.player_fullscreen) {
-            // Keep the player below the floating navigation bar as the page scrolls.
-            let mut visible = clip;
-            visible.min.y = visible.min.y.max(nav.bottom() + 6.0);
-            visible
-        } else {
-            clip
-        };
-        let zoom = ctx.zoom_factor();
-        let scaled = |r: Rect| {
-            Rect::from_min_max(
-                (r.min.to_vec2() * zoom).to_pos2(),
-                (r.max.to_vec2() * zoom).to_pos2(),
-            )
-        };
-        if self.web_player.is_none() {
-            if !rect.intersect(visible).is_positive() {
-                return;
-            }
-            match EmbeddedPlayer::new(frame, scaled(rect), ctx, mode) {
-                Ok(Some(player)) => self.web_player = Some(player),
-                Ok(None) => return,
-                Err(error) => {
-                    *playback_error = Some(error);
-                    ctx.request_repaint();
-                    return;
-                }
-            }
-        }
-        let player = self.web_player.as_mut().expect("player created");
-        let ready = player.ready();
-        if let Err(error) = player.update(scaled(rect), scaled(visible), &source, ctx) {
-            self.web_player = None;
-            *playback_error = Some(error);
-            ctx.request_repaint();
-        } else if ready != player.ready() {
-            if mode == PlayerMode::Direct {
-                player.focus();
-            }
-            ctx.request_repaint();
-        }
-        let events = self
-            .web_player
-            .as_ref()
-            .map(EmbeddedPlayer::take_events)
-            .unwrap_or_default();
-        if !events.is_empty() {
-            self.handle_player_events(events, ctx);
-        }
     }
 }
 
