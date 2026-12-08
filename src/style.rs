@@ -284,36 +284,6 @@ pub fn fade(painter: &Painter, rect: Rect, colors: [Color32; 4]) {
     painter.add(Shape::mesh(mesh));
 }
 
-fn page_alpha(alpha: f32) -> Color32 {
-    let [r, g, b, _] = BACKGROUND.to_array();
-    Color32::from_rgba_unmultiplied(r, g, b, (alpha * 255.0) as u8)
-}
-
-/// The website hero's artwork treatment: dimmed artwork that fades into the page at the bottom.
-pub fn backdrop(painter: &Painter, rect: Rect, art: Option<&TextureHandle>) {
-    painter.rect_filled(rect, 0, BACKGROUND);
-    if let Some(art) = art {
-        cover(painter, rect, art, 0);
-    }
-    painter.rect_filled(rect, 0, Color32::from_black_alpha(56));
-    let split = rect.top() + rect.height() * 0.45;
-    fade(
-        painter,
-        Rect::from_min_max(rect.min, pos2(rect.right(), split)),
-        [
-            page_alpha(0.55),
-            page_alpha(0.55),
-            page_alpha(0.1),
-            page_alpha(0.1),
-        ],
-    );
-    fade(
-        painter,
-        Rect::from_min_max(pos2(rect.left(), split), rect.max),
-        [page_alpha(0.1), page_alpha(0.1), BACKGROUND, BACKGROUND],
-    );
-}
-
 /// A round translucent button with a chevron, like the website's carousel arrows.
 pub fn round_arrow(ui: &mut Ui, size: f32, left: bool, enabled: bool, hint: &str) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::click());

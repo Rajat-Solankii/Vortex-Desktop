@@ -315,6 +315,7 @@ impl Vortex {
         self.profiles.last = Some(id);
         self.profile_screen = None;
         self.reset_view();
+        self.refresh_for_you();
     }
 
     /// Debug builds: skip the profile screens for scripted player checks.

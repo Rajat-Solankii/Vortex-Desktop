@@ -24,14 +24,6 @@ impl Kind {
             Self::Other => "",
         }
     }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Movie => "Movie",
-            Self::Tv => "TV Show",
-            Self::Other => "",
-        }
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -53,9 +45,29 @@ pub struct Title {
     pub seasons: Vec<Season>,
     #[serde(default)]
     pub genres: Vec<Genre>,
+    /// Genre ids, which catalog lists carry instead of `genres`.
+    #[serde(default)]
+    pub genre_ids: Vec<u32>,
+    #[serde(default)]
+    pub original_language: Option<String>,
 }
 
 impl Title {
+    /// Japanese animation, which the app files under Anime.
+    pub fn is_anime(&self) -> bool {
+        let animated = self.genre_ids.contains(&16) || self.genres.iter().any(|g| g.id == Some(16));
+        animated && self.original_language.as_deref() == Some("ja")
+    }
+
+    /// Genre ids from either form TMDB sends them in.
+    pub fn genre_ids(&self) -> Vec<u32> {
+        if self.genre_ids.is_empty() {
+            self.genres.iter().filter_map(|genre| genre.id).collect()
+        } else {
+            self.genre_ids.clone()
+        }
+    }
+
     pub fn premiere_date(&self) -> Option<&str> {
         self.release_date
             .as_deref()
@@ -385,35 +397,287 @@ pub fn safe(path: impl Into<String>) -> Query {
         .with("without_keywords", WITHOUT_ADULT_KEYWORDS)
 }
 
-fn drama(language: &str) -> Query {
-    safe("discover/tv")
-        .with("with_original_language", language)
-        .with("without_genres", "10763,10764,10767")
-        .with("sort_by", "popularity.desc")
+/// The Movies / Series / Anime switch on Home, as in the app.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
+pub enum HomeMode {
+    #[default]
+    Movies,
+    Series,
+    Anime,
 }
 
-/// The website's home rows, in its order.
-pub fn home_catalogs() -> Vec<(&'static str, Query)> {
+impl HomeMode {
+    pub const ALL: [HomeMode; 3] = [HomeMode::Movies, HomeMode::Series, HomeMode::Anime];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Movies => "Movies",
+            Self::Series => "Series",
+            Self::Anime => "Anime",
+        }
+    }
+
+    /// Which mode a title belongs to: anime is Japanese animation, the rest go by kind.
+    pub fn of(title: &Title) -> Self {
+        if title.is_anime() {
+            Self::Anime
+        } else if title.kind() == Kind::Tv {
+            Self::Series
+        } else {
+            Self::Movies
+        }
+    }
+}
+
+/// How a Home row is drawn, as the app's showcase rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowStyle {
+    /// One big tile, two stacked beside it, then posters.
+    Mosaic,
+    /// Posters with a huge outlined rank behind each.
+    Top10,
+    /// Wide artwork cards.
+    Featured,
+    /// A grid of posters with year and genre under each, this many rows tall.
+    Grid(u8),
+    /// The standard poster shelf.
+    Shelf,
+}
+
+/// One Home row: its mode, title, look and catalog query. "For You" has no fixed query: it is
+/// built from what the profile watched (see [`for_you_query`]).
+pub struct HomeRow {
+    pub mode: HomeMode,
+    pub label: String,
+    pub style: RowStyle,
+    pub query: Option<Query>,
+}
+
+/// The anime season a date falls in, with its first and last day, e.g. ("Fall", 2026, …).
+fn anime_season(date: time::Date) -> (&'static str, i32, time::Date, time::Date) {
+    use time::Month::*;
+    let (name, first, last) = match date.month() {
+        January | February | March => ("Winter", January, March),
+        April | May | June => ("Spring", April, June),
+        July | August | September => ("Summer", July, September),
+        October | November | December => ("Fall", October, December),
+    };
+    let year = date.year();
+    let start = time::Date::from_calendar_date(year, first, 1).expect("valid date");
+    let end = time::Date::from_calendar_date(year, last, last.length(year)).expect("valid date");
+    (name, year, start, end)
+}
+
+/// The app's Home rows for every mode, in its order.
+pub fn home_rows() -> Vec<HomeRow> {
+    let today = time::OffsetDateTime::now_utc().date();
+    let year = today.year();
+    let (season, season_year, season_start, season_end) = anime_season(today);
+    let next_start = season_end.next_day().expect("valid date");
+    let (next, next_year, _, next_end) = anime_season(next_start);
+    let week_ago = today - time::Duration::days(7);
+    let anime = |kind: &str| {
+        safe(format!("discover/{kind}"))
+            .with("with_genres", 16)
+            .with("with_original_language", "ja")
+    };
+    let row = |mode, label: &str, style, query: Option<Query>| HomeRow {
+        mode,
+        label: label.to_owned(),
+        style,
+        query,
+    };
+    use HomeMode::*;
+    use RowStyle::*;
     vec![
-        (
-            "Trending anime",
-            anime_catalog().with("sort_by", "popularity.desc"),
+        row(Movies, "For You", Mosaic, None),
+        row(
+            Movies,
+            "Top 10 Today",
+            Top10,
+            Some(safe("trending/movie/day")),
         ),
-        ("Trending today", safe("trending/all/week")),
-        ("Popular movies", safe("movie/popular")),
-        (
-            "Bollywood blockbusters",
-            safe("discover/movie")
-                .with("with_original_language", "hi|ta|te")
-                .with("sort_by", "popularity.desc"),
+        row(
+            Movies,
+            "Trending",
+            Grid(2),
+            Some(safe("trending/movie/week")),
         ),
-        ("Coming soon", safe("movie/upcoming")),
-        ("K-dramas", drama("ko")),
-        ("Top rated TV shows", safe("tv/top_rated")),
-        ("Turkish series", drama("tr")),
-        ("Chinese series", drama("zh")),
-        ("Filipino favorites", drama("tl")),
+        row(
+            Movies,
+            "Featured",
+            Featured,
+            Some(
+                safe("discover/movie")
+                    .with("sort_by", "popularity.desc")
+                    .with("vote_average.gte", 7)
+                    .with("vote_count.gte", 300)
+                    .with("primary_release_date.gte", format!("{}-01-01", year - 2)),
+            ),
+        ),
+        row(
+            Movies,
+            "New This Year",
+            Grid(2),
+            Some(
+                safe("discover/movie")
+                    .with("primary_release_year", year)
+                    .with("sort_by", "popularity.desc")
+                    .with("vote_count.gte", 20),
+            ),
+        ),
+        row(Movies, "Popular", Shelf, Some(safe("movie/popular"))),
+        row(
+            Movies,
+            "Bollywood",
+            Shelf,
+            Some(
+                safe("discover/movie")
+                    .with("with_original_language", "hi")
+                    .with("sort_by", "popularity.desc"),
+            ),
+        ),
+        row(
+            Movies,
+            "Hollywood",
+            Shelf,
+            Some(
+                safe("discover/movie")
+                    .with("with_original_language", "en")
+                    .with("sort_by", "popularity.desc"),
+            ),
+        ),
+        row(
+            Movies,
+            "Drama",
+            Shelf,
+            Some(
+                safe("discover/movie")
+                    .with("with_genres", 18)
+                    .with("sort_by", "popularity.desc"),
+            ),
+        ),
+        row(
+            Movies,
+            "Now Playing",
+            Shelf,
+            Some(safe("movie/now_playing")),
+        ),
+        row(Movies, "Top Rated", Shelf, Some(safe("movie/top_rated"))),
+        row(Series, "For You", Mosaic, None),
+        row(Series, "Top 10 Today", Top10, Some(safe("trending/tv/day"))),
+        row(Series, "Trending", Grid(2), Some(safe("trending/tv/week"))),
+        row(Series, "Featured", Featured, Some(safe("tv/on_the_air"))),
+        row(
+            Series,
+            "New This Year",
+            Grid(2),
+            Some(
+                safe("discover/tv")
+                    .with("first_air_date_year", year)
+                    .with("sort_by", "popularity.desc")
+                    .with("vote_count.gte", 10),
+            ),
+        ),
+        row(Series, "Popular", Shelf, Some(safe("tv/popular"))),
+        row(
+            Series,
+            "Cartoons",
+            Shelf,
+            Some(
+                safe("discover/tv")
+                    .with("with_genres", "16,10751")
+                    .with("sort_by", "popularity.desc"),
+            ),
+        ),
+        row(Series, "Top Rated", Shelf, Some(safe("tv/top_rated"))),
+        row(
+            Anime,
+            &format!("This Season · {season} {season_year}"),
+            Featured,
+            Some(
+                anime("tv")
+                    .with("first_air_date.gte", season_start)
+                    .with("first_air_date.lte", season_end)
+                    .with("sort_by", "popularity.desc"),
+            ),
+        ),
+        row(
+            Anime,
+            "New Episodes",
+            Grid(2),
+            Some(
+                anime("tv")
+                    .with("air_date.gte", week_ago)
+                    .with("air_date.lte", today)
+                    .with("sort_by", "popularity.desc"),
+            ),
+        ),
+        row(
+            Anime,
+            "Anime",
+            Top10,
+            Some(anime("tv").with("sort_by", "popularity.desc")),
+        ),
+        row(
+            Anime,
+            "Popular Anime",
+            Mosaic,
+            Some(
+                anime("tv")
+                    .with("sort_by", "vote_count.desc")
+                    .with("vote_average.gte", 7),
+            ),
+        ),
+        row(
+            Anime,
+            &format!("Coming Next · {next} {next_year}"),
+            Shelf,
+            Some(
+                anime("tv")
+                    .with("first_air_date.gte", next_start)
+                    .with("first_air_date.lte", next_end)
+                    .with("sort_by", "popularity.desc"),
+            ),
+        ),
+        row(
+            Anime,
+            "Top Rated Anime",
+            Shelf,
+            Some(
+                anime("tv")
+                    .with("sort_by", "vote_average.desc")
+                    .with("vote_count.gte", 300),
+            ),
+        ),
+        row(
+            Anime,
+            "Anime Movies",
+            Grid(1),
+            Some(anime("movie").with("sort_by", "popularity.desc")),
+        ),
     ]
+}
+
+/// "For You": titles like the one most recently watched or saved, else well-rated picks.
+pub fn for_you_query(mode: HomeMode, seed: Option<(Kind, u32)>) -> Query {
+    if let Some((kind, id)) = seed {
+        return safe(format!("{}/{id}/recommendations", kind.path()));
+    }
+    match mode {
+        HomeMode::Movies => safe("discover/movie")
+            .with("sort_by", "popularity.desc")
+            .with("vote_average.gte", 7.5)
+            .with("vote_count.gte", 1000),
+        HomeMode::Series => safe("discover/tv")
+            .with("sort_by", "popularity.desc")
+            .with("vote_average.gte", 7.5)
+            .with("vote_count.gte", 500),
+        HomeMode::Anime => safe("discover/tv")
+            .with("with_genres", 16)
+            .with("with_original_language", "ja")
+            .with("sort_by", "vote_count.desc"),
+    }
 }
 
 pub fn anime_catalog() -> Query {

@@ -2,6 +2,7 @@
 
 mod catalog;
 mod extractor;
+mod home;
 mod mpv;
 mod pengu;
 mod player_ui;
@@ -11,7 +12,7 @@ mod style;
 
 use catalog::{
     DetailInfo, Episode, Job, Kind, Network, Provider, Query, Reply, Title, Trailer, anime_catalog,
-    home_catalogs, safe,
+    home_rows, safe,
 };
 use eframe::egui::{self, *};
 use extractor::{Extractor, Media, Server, Target};
@@ -214,14 +215,13 @@ impl<T> Load<T> {
 }
 
 struct Rail {
-    label: &'static str,
-    /// Where "View all" leads.
-    page: Option<Page>,
+    label: String,
+    /// The Home mode (Movies, Series or Anime) the row belongs to.
+    mode: catalog::HomeMode,
+    style: catalog::RowStyle,
     query: Query,
     items: Load<(Vec<Title>, u32)>,
     offset: f32,
-    /// Scrolling requested by the row's arrows this frame.
-    movement: f32,
 }
 
 struct Listing {
@@ -349,7 +349,6 @@ struct Vortex {
     history: Vec<HistoryEntry>,
     history_offset: f32,
     providers: Load<Vec<Provider>>,
-    provider_offset: f32,
     preferences: Preferences,
     detail: Option<Detail>,
     related_backstack: Vec<Title>,
@@ -450,6 +449,8 @@ struct Preferences {
     autoplay_next: bool,
     /// 0 is Auto; otherwise a 1-based index into [`Server::ALL`].
     server: usize,
+    /// The Home switch: Movies, Series or Anime.
+    home_mode: catalog::HomeMode,
     /// The viewer's signed-in PenguPlay addon link; empty until added in Settings.
     pengu_link: String,
     pengu_enabled: bool,
@@ -462,6 +463,7 @@ impl Default for Preferences {
             poster_size: PosterSize::Standard,
             autoplay_next: true,
             server: 0,
+            home_mode: catalog::HomeMode::Movies,
             pengu_link: String::new(),
             pengu_enabled: false,
         }
@@ -522,24 +524,17 @@ impl Vortex {
             page_history: Vec::new(),
             library_history: false,
             focus_search: false,
-            home: home_catalogs()
+            home: home_rows()
                 .into_iter()
-                .enumerate()
-                .map(|(index, (label, query))| Rail {
-                    label,
-                    page: Some(match label {
-                        "Trending anime" => Page::Anime,
-                        "Popular movies" => Page::Browse(Kind::Movie, 0),
-                        "Bollywood blockbusters" => Page::Bollywood,
-                        "K-dramas" => Page::KDrama,
-                        "Top rated TV shows" => Page::Browse(Kind::Tv, 0),
-                        "Turkish series" | "Chinese series" | "Filipino favorites" => Page::Dramas,
-                        _ => Page::Collection(index),
-                    }),
-                    query,
+                .map(|row| Rail {
+                    query: row
+                        .query
+                        .unwrap_or_else(|| catalog::for_you_query(row.mode, None)),
+                    label: row.label,
+                    mode: row.mode,
+                    style: row.style,
                     items: Load::Idle,
                     offset: 0.0,
-                    movement: 0.0,
                 })
                 .collect(),
             hero: 0,
@@ -563,7 +558,6 @@ impl Vortex {
                 .unwrap_or_default(),
             history_offset: 0.0,
             providers: Load::Idle,
-            provider_offset: 0.0,
             preferences: cc
                 .storage
                 .and_then(|storage| eframe::get_value(storage, PREFERENCES))
@@ -603,9 +597,13 @@ impl Vortex {
         self.next_token
     }
 
+    /// Loads the current Home mode's rows that haven't loaded yet.
     fn load_home(&mut self) {
+        let mode = self.preferences.home_mode;
         for index in 0..self.home.len() {
-            if matches!(self.home[index].items, Load::Idle | Load::Failed(_)) {
+            if self.home[index].mode == mode
+                && matches!(self.home[index].items, Load::Idle | Load::Failed(_))
+            {
                 let token = self.token();
                 let rail = &mut self.home[index];
                 rail.items = Load::Loading(token);
@@ -1328,7 +1326,6 @@ fn library_icon(painter: &Painter, center: Pos2, size: f32, color: Color32) {
 enum Icon {
     Search,
     Info,
-    Play,
     Back,
     Close,
 }
@@ -1364,7 +1361,6 @@ fn draw_icon(painter: &Painter, icon: Icon, center: Pos2, size: f32, color: Colo
             );
             painter.circle_filled(center + vec2(0.0, -half * 0.42), 1.1, color);
         }
-        Icon::Play => play_icon(painter, center, size * 0.8, color),
         Icon::Back => {
             painter.line_segment(
                 [
@@ -1444,12 +1440,6 @@ fn action_button(
         color,
     );
     enabled && response.on_hover_cursor(CursorIcon::PointingHand).clicked()
-}
-
-fn action_width(ui: &Ui, text: &str, height: f32) -> f32 {
-    let font = semibold((height * 0.33).clamp(14.0, 17.0));
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, TEXT);
-    galley.size().x + height * 0.34 + 9.0 + height * 1.05
 }
 
 /// The website's "Back" pill.
@@ -1695,7 +1685,7 @@ impl eframe::App for Vortex {
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         if !self.session_open {
             self.session_open = true;
-            self.load_home();
+            self.refresh_for_you();
             self.load_providers();
         }
         self.receive(ctx);
@@ -1799,470 +1789,6 @@ impl Vortex {
         let (season, episode) = self.resume_episode(&title);
         self.open_title(title.clone());
         self.start_playback(&title, season, episode, ctx);
-    }
-
-    fn rail_titles(&self, label: &str) -> &[Title] {
-        self.home
-            .iter()
-            .find(|rail| rail.label == label)
-            .and_then(|rail| match &rail.items {
-                Load::Ready((titles, _)) => Some(titles.as_slice()),
-                _ => None,
-            })
-            .unwrap_or_default()
-    }
-
-    fn home_screen(&mut self, ui: &mut Ui) {
-        let source = if self.rail_titles("Trending today").is_empty() {
-            self.rail_titles("Popular movies")
-        } else {
-            self.rail_titles("Trending today")
-        };
-        let slides: Vec<_> = source
-            .iter()
-            .filter(|title| title.backdrop_path.is_some())
-            .take(5)
-            .cloned()
-            .collect();
-        if slides.is_empty() {
-            let failed = self
-                .home
-                .iter()
-                .all(|rail| matches!(rail.items, Load::Failed(_)));
-            ui.add_space(TOP_INSET + 60.0);
-            let inset = gutter(ui.available_width());
-            Frame::new()
-                .inner_margin(Margin::symmetric(inset, 0))
-                .show(ui, |ui| {
-                    if failed {
-                        let error = match &self.home[0].items {
-                            Load::Failed(error) => error.clone(),
-                            _ => String::new(),
-                        };
-                        if status(ui, &error, true) {
-                            self.load_home();
-                        }
-                    } else {
-                        loading(ui, "Loading Vortex…");
-                    }
-                });
-            ui.add_space(40.0);
-        } else {
-            self.featured(ui, &slides);
-        }
-        if self.detail.is_some() {
-            return;
-        }
-        ui.add_space(8.0);
-        self.continue_watching(ui);
-        if self.detail.is_some() {
-            return;
-        }
-        self.provider_row(ui);
-        if self.page != Page::Home {
-            return;
-        }
-
-        let mut open = None;
-        let mut page = None;
-        let mut retry = false;
-        let inset = gutter(ui.available_width());
-        let poster_width = self.preferences.poster_size.width();
-        Frame::new()
-            .inner_margin(Margin {
-                left: inset,
-                right: 0,
-                top: 0,
-                bottom: 40,
-            })
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for (index, rail) in self.home.iter_mut().enumerate() {
-                    ui.push_id(index, |ui| {
-                        let ready =
-                            matches!(&rail.items, Load::Ready((titles, _)) if !titles.is_empty());
-                        ui.allocate_ui_with_layout(
-                            vec2(ui.available_width() - f32::from(inset), 0.0),
-                            Layout::top_down(Align::Min),
-                            |ui| {
-                                let (all, movement) =
-                                    row_header(ui, rail.label, ready, ready, rail.offset);
-                                if all {
-                                    page = rail.page;
-                                }
-                                rail.movement = movement;
-                            },
-                        );
-                        ui.add_space(16.0);
-                        match &rail.items {
-                            Load::Ready((titles, _)) if !titles.is_empty() => {
-                                let skip = usize::from(rail.label == "Trending today");
-                                let titles = &titles[skip.min(titles.len())..];
-                                if let Some(title) = title_rail(
-                                    ui,
-                                    ("home rail", index),
-                                    titles,
-                                    &mut rail.offset,
-                                    rail.movement,
-                                    &mut self.art,
-                                    &self.network,
-                                    poster_width,
-                                ) {
-                                    open = Some(title);
-                                }
-                            }
-                            Load::Failed(error) => retry |= status(ui, error, true),
-                            Load::Ready(_) => {
-                                status(ui, "No titles are available in this collection.", false);
-                            }
-                            _ => loading(ui, "Loading titles…"),
-                        }
-                        ui.add_space(44.0);
-                    });
-                }
-            });
-        if retry {
-            self.load_home();
-        }
-        if let Some(page) = page {
-            self.navigate(page);
-        }
-        if let Some(title) = open {
-            self.open_title(title);
-        }
-    }
-
-    /// The website's hero: centred title logo, details, actions and slide dots over the artwork.
-    fn featured(&mut self, ui: &mut Ui, slides: &[Title]) {
-        let count = slides.len();
-        let current = self.hero % count;
-        let title = slides[current].clone();
-        let width = ui.available_width();
-        let screen = ui.ctx().content_rect().height();
-        let height = (screen * 0.9).clamp(440.0, 960.0);
-        let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-        let visible = ui.is_rect_visible(rect);
-        let image = self
-            .art
-            .get(&self.network, visible, title.backdrop())
-            .cloned();
-        backdrop(ui.painter(), rect, image.as_ref());
-        let logo = self.title_logo(&title);
-        if count > 1 {
-            let next = &slides[(current + 1) % count];
-            self.art.get(&self.network, visible, next.backdrop());
-            self.title_logo(next);
-        }
-        let compact = width < 820.0;
-        let inset = f32::from(gutter(width));
-        let column = (width - 2.0 * inset).min(700.0);
-        let logo_texture = match &logo {
-            Some(Some(url)) => self
-                .art
-                .get(&self.network, visible, Some(url.clone()))
-                .cloned(),
-            _ => None,
-        };
-        let logo_failed = matches!(&logo, Some(Some(url)) if self.art.failed(url));
-        let show_text = matches!(logo, Some(None)) || logo_failed;
-        let logo_box = vec2(column.min(440.0), if compact { 100.0 } else { 150.0 });
-        let logo_size = logo_texture.as_ref().map(|texture| {
-            let size = texture.size_vec2();
-            let scale = (logo_box.x / size.x).min(logo_box.y / size.y);
-            size * scale
-        });
-        let name = centered_text(
-            ui,
-            title.name(),
-            display(if compact { 40.0 } else { 56.0 }),
-            TEXT,
-            column,
-            2,
-        );
-        let meta = hero_meta(ui, &title, column);
-        let overview = centered_text(
-            ui,
-            title.overview.as_deref().unwrap_or_default(),
-            FontId::proportional(if compact { 15.0 } else { 17.0 }),
-            SOFT_TEXT,
-            column,
-            3,
-        );
-        let title_height = match logo_size {
-            Some(size) => size.y,
-            None if show_text => name.size().y,
-            None => logo_box.y * 0.6,
-        };
-        let button_height = if compact { 46.0 } else { 52.0 };
-        let block =
-            title_height + 18.0 + meta.size().y + 16.0 + overview.size().y + 30.0 + button_height;
-        let bottom = rect.bottom() - if compact { 64.0 } else { 86.0 };
-        let mut y = (bottom - block).max(rect.top() + TOP_INSET + 20.0);
-        let center = rect.center().x;
-        let painter = ui.painter().clone();
-        if let (Some(texture), Some(size)) = (&logo_texture, logo_size) {
-            painter.image(
-                texture.id(),
-                Rect::from_min_size(pos2(center - size.x / 2.0, y), size),
-                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        } else if show_text {
-            painter.galley(pos2(center, y), name, TEXT);
-        }
-        y += title_height + 18.0;
-        let meta_height = meta.size().y;
-        painter.galley(pos2(center, y), meta, TEXT);
-        y += meta_height + 16.0;
-        let overview_height = overview.size().y;
-        painter.galley(pos2(center, y), overview, TEXT);
-        y += overview_height + 30.0;
-        let details_width = action_width(ui, "View details", button_height);
-        let play_width = action_width(ui, "Play now", button_height);
-        let gap = 12.0;
-        let left = center - (details_width + gap + play_width) / 2.0;
-        let info = action_button(
-            ui,
-            Rect::from_min_size(pos2(left, y), vec2(details_width, button_height)),
-            "hero details",
-            Icon::Info,
-            "View details",
-            true,
-            true,
-        );
-        let play = action_button(
-            ui,
-            Rect::from_min_size(
-                pos2(left + details_width + gap, y),
-                vec2(play_width, button_height),
-            ),
-            "hero play",
-            Icon::Play,
-            "Play now",
-            false,
-            true,
-        );
-
-        // Slide dots, as on the website.
-        let dots_y = rect.bottom() - if compact { 34.0 } else { 52.0 };
-        let total: f32 = (0..count)
-            .map(|index| if index == current { 28.0 } else { 8.0 })
-            .sum::<f32>()
-            + 8.0 * (count - 1) as f32;
-        let mut x = center - total / 2.0;
-        for index in 0..count {
-            let selected = index == current;
-            let dot = Rect::from_min_size(
-                pos2(x, dots_y - 4.0),
-                vec2(if selected { 28.0 } else { 8.0 }, 8.0),
-            );
-            x += dot.width() + 8.0;
-            let response = ui.interact(
-                dot.expand(4.0),
-                ui.make_persistent_id(("hero dot", index)),
-                Sense::click(),
-            );
-            let caption = format!("Featured title {}", index + 1);
-            response
-                .widget_info(|| WidgetInfo::selected(WidgetType::Button, true, selected, &caption));
-            let color = if selected {
-                TEXT
-            } else if response.hovered() {
-                Color32::from_white_alpha(170)
-            } else {
-                Color32::from_white_alpha(90)
-            };
-            painter.rect_filled(dot, 4, color);
-            if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                self.hero = index;
-            }
-        }
-        let mut step = 0_isize;
-        if count > 1 && !compact {
-            for (left, offset) in [(true, -1), (false, 1)] {
-                let x = if left {
-                    rect.left() + 28.0
-                } else {
-                    rect.right() - 68.0
-                };
-                let mut arrow =
-                    ui.new_child(UiBuilder::new().id_salt(("hero arrow", left)).max_rect(
-                        Rect::from_min_size(pos2(x, rect.center().y - 20.0), vec2(40.0, 40.0)),
-                    ));
-                let hint = if left { "Previous" } else { "Next" };
-                if round_arrow(&mut arrow, 40.0, left, true, hint) {
-                    step = offset;
-                }
-            }
-        }
-        if step != 0 {
-            self.hero = (current as isize + step).rem_euclid(count as isize) as usize;
-            self.hero_changed_at = Instant::now();
-        }
-        if info {
-            self.open_title(title.clone());
-        } else if play {
-            self.play_title(title, ui.ctx());
-        }
-        if self.hero % count != current || !visible || !ui.input(|input| input.focused) {
-            self.hero_changed_at = Instant::now();
-        } else if self.preferences.autoplay_featured && count > 1 {
-            let elapsed = self.hero_changed_at.elapsed();
-            if elapsed >= HERO_INTERVAL {
-                self.hero = (current + 1) % count;
-                self.hero_changed_at = Instant::now();
-                ui.ctx().request_repaint();
-            } else {
-                ui.ctx().request_repaint_after(HERO_INTERVAL - elapsed);
-            }
-        }
-    }
-
-    fn continue_watching(&mut self, ui: &mut Ui) {
-        if self.history.is_empty() {
-            return;
-        }
-        let inset = gutter(ui.available_width());
-        let mut resume = None;
-        let mut remove = None;
-        let mut clear = false;
-        Frame::new()
-            .inner_margin(Margin {
-                left: inset,
-                right: 0,
-                top: 8,
-                bottom: 44,
-            })
-            .show(ui, |ui| {
-                let mut movement = 0.0;
-                ui.allocate_ui_with_layout(
-                    vec2(ui.available_width() - f32::from(inset), 0.0),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        ui.horizontal(|ui| {
-                            ui.set_width(ui.available_width());
-                            section_heading(ui, "Continue watching", 22.0);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                if round_arrow(ui, 32.0, false, true, "Scroll right") {
-                                    movement = 1.0;
-                                }
-                                if round_arrow(
-                                    ui,
-                                    32.0,
-                                    true,
-                                    self.history_offset > 1.0,
-                                    "Scroll left",
-                                ) {
-                                    movement = -1.0;
-                                }
-                                ui.add_space(4.0);
-                                clear = pill(ui, "Clear", false, 30.0, 13.0).clicked();
-                            });
-                        });
-                    },
-                );
-                ui.add_space(16.0);
-                let width = 300.0;
-                let row = horizontal_rail(ui, self.history_offset, movement, width + 16.0)
-                    .id_salt("history")
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.x = 16.0;
-                        ui.horizontal_top(|ui| {
-                            for entry in &self.history {
-                                ui.push_id(entry.title.key(), |ui| {
-                                    let (open, close) = history_card(
-                                        ui,
-                                        &mut self.art,
-                                        &self.network,
-                                        entry,
-                                        width,
-                                    );
-                                    if close {
-                                        remove = Some(entry.title.key());
-                                    } else if open {
-                                        resume = Some(entry.clone());
-                                    }
-                                });
-                            }
-                            ui.add_space(f32::from(inset));
-                        });
-                    });
-                self.history_offset = row.state.offset.x;
-            });
-        if clear {
-            self.history.clear();
-            self.history_offset = 0.0;
-        } else if let Some(key) = remove {
-            self.history.retain(|entry| entry.title.key() != key);
-        } else if let Some(entry) = resume {
-            self.open_title(entry.title.clone());
-            self.start_playback(&entry.title, entry.season, entry.episode, ui.ctx());
-        }
-    }
-
-    /// The website's "Streaming hubs" row.
-    fn provider_row(&mut self, ui: &mut Ui) {
-        let mut page = None;
-        let mut retry = false;
-        let inset = gutter(ui.available_width());
-        Frame::new()
-            .inner_margin(Margin {
-                left: inset,
-                right: 0,
-                top: 0,
-                bottom: 40,
-            })
-            .show(ui, |ui| {
-                let ready = matches!(&self.providers, Load::Ready(list) if !list.is_empty());
-                let mut movement = 0.0;
-                ui.allocate_ui_with_layout(
-                    vec2(ui.available_width() - f32::from(inset), 0.0),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        let (all, step) =
-                            row_header(ui, "Streaming hubs", ready, ready, self.provider_offset);
-                        if all {
-                            page = Some(Page::Providers);
-                        }
-                        movement = step;
-                    },
-                );
-                ui.add_space(14.0);
-                match &self.providers {
-                    Load::Ready(providers) if !providers.is_empty() => {
-                        let row = horizontal_rail(ui, self.provider_offset, movement, 112.0)
-                            .id_salt("providers rail")
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.x = 16.0;
-                                ui.horizontal_top(|ui| {
-                                    for provider in providers.iter().take(24) {
-                                        if provider_tile(ui, &mut self.art, &self.network, provider)
-                                        {
-                                            page = Some(Page::Provider(
-                                                provider.provider_id,
-                                                Kind::Movie,
-                                            ));
-                                        }
-                                    }
-                                    ui.add_space(f32::from(inset));
-                                });
-                            });
-                        self.provider_offset = row.state.offset.x;
-                    }
-                    Load::Ready(_) => {
-                        status(ui, "No streaming hubs are available.", false);
-                    }
-                    Load::Failed(error) => retry = status(ui, error, true),
-                    _ => loading(ui, "Loading streaming hubs…"),
-                }
-            });
-        if retry {
-            self.load_providers();
-        }
-        if let Some(page) = page {
-            self.navigate(page);
-        }
     }
 
     fn providers_page(&mut self, ui: &mut Ui) {
@@ -2586,7 +2112,7 @@ impl Vortex {
         if query.is_empty() {
             section_heading(ui, "Trending movies and series", 22.0);
             ui.add_space(16.0);
-            let trending = self.rail_titles("Trending today").to_vec();
+            let trending = self.trending_titles();
             if trending.is_empty() {
                 loading(ui, "Loading trending titles…");
             }
@@ -2628,12 +2154,8 @@ impl Vortex {
         let mut provider_kind = None;
         match self.page {
             Page::Collection(index) => {
-                page_header(
-                    ui,
-                    self.home[index].label,
-                    "Fresh picks from today's catalog.",
-                    |_| {},
-                );
+                let label = self.home[index].label.clone();
+                page_header(ui, &label, "Fresh picks from today's catalog.", |_| {});
             }
             Page::Provider(id, kind) => {
                 let name = match &self.providers {
@@ -2747,12 +2269,17 @@ impl Vortex {
                 ui,
                 &entries,
                 columns,
-                width * 9.0 / 16.0 + 62.0,
+                width * 9.0 / 16.0,
                 20.0,
                 |ui, entry| {
                     ui.push_id(entry.title.key(), |ui| {
-                        let (open, close) =
-                            history_card(ui, &mut self.art, &self.network, entry, width);
+                        let (open, close) = home::continue_card(
+                            ui,
+                            &mut self.art,
+                            &self.network,
+                            entry,
+                            vec2(width, width * 9.0 / 16.0),
+                        );
                         if close {
                             remove = Some(entry.title.key());
                         } else if open {
@@ -2975,30 +2502,6 @@ fn centered_text(
 ) -> std::sync::Arc<Galley> {
     let mut job = text::LayoutJob::simple(text.to_owned(), font, color, width);
     job.wrap.max_rows = lines;
-    job.halign = Align::Center;
-    ui.painter().layout_job(job)
-}
-
-/// "Movie · 2026 · ★ 7.7", as under the website's hero titles.
-fn hero_meta(ui: &Ui, title: &Title, width: f32) -> std::sync::Arc<Galley> {
-    let mut job = text::LayoutJob::default();
-    let format = |font: FontId, color: Color32| text::TextFormat {
-        font_id: font,
-        color,
-        ..Default::default()
-    };
-    job.append(title.kind().label(), 0.0, format(semibold(15.0), TEXT));
-    let dot = format(FontId::proportional(15.0), MUTED);
-    if !title.year().is_empty() {
-        job.append("  ·  ", 0.0, dot.clone());
-        job.append(title.year(), 0.0, format(medium(15.0), SOFT_TEXT));
-    }
-    if let Some(rating) = title.rating() {
-        job.append("  ·  ", 0.0, dot);
-        job.append("★ ", 0.0, format(FontId::proportional(14.0), TEXT));
-        job.append(&rating, 0.0, format(semibold(15.0), TEXT));
-    }
-    job.wrap.max_width = width;
     job.halign = Align::Center;
     ui.painter().layout_job(job)
 }
@@ -4160,106 +3663,6 @@ fn poster(ui: &mut Ui, art: &mut Artwork, network: &Network, title: &Title, widt
         }
     }
     response.on_hover_cursor(CursorIcon::PointingHand).clicked()
-}
-
-/// A "Continue watching" card: artwork with progress, then the title and where it was left.
-fn history_card(
-    ui: &mut Ui,
-    art: &mut Artwork,
-    network: &Network,
-    entry: &HistoryEntry,
-    width: f32,
-) -> (bool, bool) {
-    let title = &entry.title;
-    let image_height = width * 9.0 / 16.0;
-    let (rect, response) = ui.allocate_exact_size(vec2(width, image_height + 62.0), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, title.name()));
-    let picture = Rect::from_min_size(rect.min, vec2(width, image_height));
-    let close = Rect::from_min_size(picture.right_top() + vec2(-38.0, 8.0), vec2(30.0, 30.0));
-    let close_response = ui.interact(close, ui.make_persistent_id("remove"), Sense::click());
-    close_response.widget_info(|| {
-        WidgetInfo::labeled(WidgetType::Button, true, "Remove from Continue watching")
-    });
-    if ui.is_rect_visible(rect) {
-        let active = response.hovered() || response.has_focus() || close_response.hovered();
-        let painter = ui.painter();
-        painter.rect_filled(picture, 14, CARD);
-        if let Some(image) = art.get(network, true, title.backdrop().or_else(|| title.poster())) {
-            cover(painter, picture, image, 14);
-        }
-        fade(
-            painter,
-            Rect::from_min_max(pos2(picture.left(), picture.center().y), picture.max),
-            [
-                Color32::TRANSPARENT,
-                Color32::TRANSPARENT,
-                Color32::from_black_alpha(200),
-                Color32::from_black_alpha(200),
-            ],
-        );
-        let badge = if title.kind() == Kind::Tv {
-            format!("S{} · E{}", entry.season, entry.episode)
-        } else {
-            "Movie".to_owned()
-        };
-        let galley = painter.layout_no_wrap(badge, semibold(12.0), Color32::WHITE);
-        let badge = Rect::from_min_size(
-            picture.left_bottom() + vec2(10.0, -36.0),
-            galley.size() + vec2(16.0, 8.0),
-        );
-        painter.rect_filled(badge, 8, Color32::from_black_alpha(178));
-        painter.galley(badge.center() - galley.size() / 2.0, galley, Color32::WHITE);
-        if entry.duration > 0.0 && entry.position > 0.0 {
-            let progress = (entry.position / entry.duration).clamp(0.0, 1.0) as f32;
-            let bar = Rect::from_min_size(
-                picture.left_bottom() + vec2(10.0, -10.0),
-                vec2(width - 20.0, 4.0),
-            );
-            painter.rect_filled(bar, 2, Color32::from_white_alpha(60));
-            painter.rect_filled(
-                Rect::from_min_size(bar.min, vec2(bar.width() * progress, 4.0)),
-                2,
-                Color32::WHITE,
-            );
-        }
-        if active {
-            let play = Rect::from_center_size(picture.center(), vec2(48.0, 48.0));
-            painter.rect_filled(play, 12, Color32::WHITE);
-            play_icon(painter, play.center() + vec2(1.0, 0.0), 18.0, INK);
-            painter.circle_filled(
-                close.center(),
-                15.0,
-                if close_response.hovered() {
-                    DANGER
-                } else {
-                    Color32::from_black_alpha(190)
-                },
-            );
-            draw_icon(painter, Icon::Close, close.center(), 14.0, Color32::WHITE);
-        }
-        let name = fitted_text(ui, title.name(), strong(15.5), TEXT, width - 4.0, 1);
-        ui.painter()
-            .galley(pos2(rect.left() + 2.0, picture.bottom() + 10.0), name, TEXT);
-        let mut meta = vec![title.kind().label().to_owned()];
-        if entry.duration > 0.0 && entry.position > 0.0 {
-            let left = ((entry.duration - entry.position) / 60.0).round().max(0.0);
-            meta.push(format!("{left} min left"));
-        } else if !title.year().is_empty() {
-            meta.push(title.year().to_owned());
-        }
-        ui.painter().text(
-            pos2(rect.left() + 2.0, picture.bottom() + 33.0),
-            Align2::LEFT_TOP,
-            meta.join(" · "),
-            FontId::proportional(13.0),
-            MUTED,
-        );
-    }
-    let removed = close_response
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .clicked();
-    let opened = response.on_hover_cursor(CursorIcon::PointingHand).clicked();
-    (opened && !removed, removed)
 }
 
 /// The app's wide episode card: the still fills the card under a dark fade, with the
