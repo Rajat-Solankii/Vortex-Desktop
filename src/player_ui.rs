@@ -136,6 +136,26 @@ pub fn missing_mpv(error: &str) -> String {
 }
 
 impl Vortex {
+    /// Debug builds only: `VORTEX_DEBUG_SEARCH=<query>` opens Search with that query, or
+    /// with an empty box for `1`, so it can be checked without clicking.
+    #[cfg(debug_assertions)]
+    pub fn debug_search(&mut self) {
+        let Some(query) = std::env::var("VORTEX_DEBUG_SEARCH")
+            .ok()
+            .filter(|query| !query.is_empty())
+        else {
+            return;
+        };
+        self.debug_profile();
+        // SAFETY: only read on the UI thread, before anything else reads it.
+        unsafe { std::env::remove_var("VORTEX_DEBUG_SEARCH") };
+        self.navigate(Page::Search);
+        if query != "1" {
+            self.query = query;
+            self.load_search();
+        }
+    }
+
     /// Debug builds only: `VORTEX_DEBUG_DETAILS=<name>` opens the first home title whose name
     /// contains `name` (any title for `1`), so the title page can be checked without clicking.
     #[cfg(debug_assertions)]

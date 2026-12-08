@@ -633,6 +633,21 @@ fn padded<R>(ui: &mut Ui, inset: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// The app's floating Movies / Series / Anime switch, centred over the top of the hero.
 fn mode_switch(ui: &mut Ui, top: f32, mode: HomeMode, actions: &mut HomeActions) {
+    let center = ui.max_rect().center().x;
+    if let Some(chosen) = mode_pill(ui, top + 14.0, Some(center), mode) {
+        actions.mode = Some(chosen);
+    }
+}
+
+/// The app's Movies / Series / Anime pill at `top`, centred on `center` or else at the
+/// left of the current row. Returns the mode clicked.
+pub(crate) fn mode_pill(
+    ui: &mut Ui,
+    top: f32,
+    center: Option<f32>,
+    mode: HomeMode,
+) -> Option<HomeMode> {
+    let mut chosen = None;
     let font = strong(14.0);
     let labels: Vec<_> = HomeMode::ALL
         .iter()
@@ -644,11 +659,8 @@ fn mode_switch(ui: &mut Ui, top: f32, mode: HomeMode, actions: &mut HomeActions)
     let widths: Vec<f32> = labels.iter().map(|galley| galley.size().x + 36.0).collect();
     let height = 36.0;
     let total = widths.iter().sum::<f32>() + 8.0;
-    let center = ui.max_rect().center().x;
-    let pill = Rect::from_min_size(
-        pos2(center - total / 2.0, top + 14.0),
-        vec2(total, height + 8.0),
-    );
+    let left = center.map_or(ui.cursor().left(), |center| center - total / 2.0);
+    let pill = Rect::from_min_size(pos2(left, top), vec2(total, height + 8.0));
     let painter = ui.painter();
     painter.rect_filled(pill, pill.height() / 2.0, Color32::from_black_alpha(115));
     painter.rect_stroke(
@@ -684,9 +696,10 @@ fn mode_switch(ui: &mut Ui, top: f32, mode: HomeMode, actions: &mut HomeActions)
             color,
         );
         if response.clicked() && !active {
-            actions.mode = Some(*entry);
+            chosen = Some(*entry);
         }
     }
+    chosen
 }
 
 /// "Movie • Action • 2026 • ★ 7.7", the app's hero meta row.
@@ -765,7 +778,7 @@ fn year_and_genre(title: &Title) -> String {
 }
 
 #[derive(Clone, Copy)]
-enum Glyph {
+pub(crate) enum Glyph {
     Sparkle,
     Flame,
     Star,
@@ -774,6 +787,8 @@ enum Glyph {
     Calendar,
     Trophy,
     Film,
+    Filter,
+    Shuffle,
 }
 
 fn row_icon(label: &str, style: RowStyle) -> Option<Glyph> {
@@ -791,7 +806,7 @@ fn row_icon(label: &str, style: RowStyle) -> Option<Glyph> {
 }
 
 /// The app's showcase heading: an accent icon, a bold title and an optional subtitle.
-fn section_title(ui: &mut Ui, title: &str, icon: Option<Glyph>, subtitle: Option<&str>) {
+pub(crate) fn section_title(ui: &mut Ui, title: &str, icon: Option<Glyph>, subtitle: Option<&str>) {
     ui.horizontal(|ui| {
         if let Some(icon) = icon {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
@@ -806,7 +821,7 @@ fn section_title(ui: &mut Ui, title: &str, icon: Option<Glyph>, subtitle: Option
     }
 }
 
-fn draw_glyph(painter: &Painter, glyph: Glyph, center: Pos2, size: f32, color: Color32) {
+pub(crate) fn draw_glyph(painter: &Painter, glyph: Glyph, center: Pos2, size: f32, color: Color32) {
     let h = size / 2.0;
     let stroke = Stroke::new(2.0_f32, color);
     let at = |x: f32, y: f32| center + vec2(x * h, y * h);
@@ -927,6 +942,37 @@ fn draw_glyph(painter: &Painter, glyph: Glyph, center: Pos2, size: f32, color: C
                 color,
             );
         }
+        Glyph::Filter => {
+            for (y, w) in [(-0.55, 0.9), (0.0, 0.6), (0.55, 0.3)] {
+                painter.line_segment([at(-w, y), at(w, y)], stroke);
+            }
+        }
+        Glyph::Shuffle => {
+            painter.add(Shape::line(
+                vec![
+                    at(-0.9, 0.55),
+                    at(-0.35, 0.55),
+                    at(0.35, -0.55),
+                    at(0.85, -0.55),
+                ],
+                stroke,
+            ));
+            painter.add(Shape::line(
+                vec![
+                    at(-0.9, -0.55),
+                    at(-0.35, -0.55),
+                    at(0.35, 0.55),
+                    at(0.85, 0.55),
+                ],
+                stroke,
+            ));
+            for y in [-0.55, 0.55] {
+                painter.add(Shape::line(
+                    vec![at(0.6, y - 0.28), at(0.88, y), at(0.6, y + 0.28)],
+                    stroke,
+                ));
+            }
+        }
         Glyph::Film => {
             let body = Rect::from_min_max(at(-0.75, -0.85), at(0.75, 0.85));
             painter.rect_stroke(body, h * 0.12, stroke, StrokeKind::Middle);
@@ -988,6 +1034,7 @@ fn art_tile(
     rect: Rect,
     landscape: bool,
     show_title: bool,
+    show_rating: bool,
     title_font: f32,
 ) -> bool {
     let response = ui
@@ -1041,7 +1088,8 @@ fn art_tile(
         let y = rect.bottom() - 12.0 - galley.size().y;
         ui.painter()
             .galley(pos2(rect.left() + 12.0, y), galley, Color32::WHITE);
-    } else if let Some(rating) = title.rating() {
+    }
+    if show_rating && let Some(rating) = title.rating() {
         rating_badge(ui.painter(), rect.right_top() + vec2(-8.0, 8.0), &rating);
     }
     if response.hovered() {
@@ -1118,6 +1166,7 @@ fn mosaic(ui: &mut Ui, art: &mut Artwork, network: &Network, titles: &[Title]) -
                 rect,
                 landscape,
                 show_title,
+                !show_title,
                 font,
             ) {
                 chosen = Some(titles[index].clone());
@@ -1132,7 +1181,7 @@ fn mosaic(ui: &mut Ui, art: &mut Artwork, network: &Network, titles: &[Title]) -
                     row.min + vec2(index as f32 * (poster + gap), 0.0),
                     vec2(poster, poster * 1.5),
                 );
-                if art_tile(ui, art, network, title, rect, false, false, 14.0) {
+                if art_tile(ui, art, network, title, rect, false, false, true, 14.0) {
                     chosen = Some(title.clone());
                 }
             }
@@ -1181,6 +1230,7 @@ fn mosaic(ui: &mut Ui, art: &mut Artwork, network: &Network, titles: &[Title]) -
             rect,
             landscape,
             show_title,
+            !show_title,
             font,
         ) {
             chosen = Some(titles[index].clone());
@@ -1220,7 +1270,7 @@ fn top10(
                         pos2(cell_rect.right() - 124.0, cell_rect.top()),
                         vec2(124.0, 186.0),
                     );
-                    if art_tile(ui, art, network, title, poster, false, false, 14.0) {
+                    if art_tile(ui, art, network, title, poster, false, false, true, 14.0) {
                         chosen = Some(title.clone());
                     }
                     let label = fitted_text(
@@ -1387,7 +1437,7 @@ fn poster_grid_rows(
                 row.min + vec2(index as f32 * (poster + gap), 0.0),
                 vec2(poster, poster * 1.5),
             );
-            if art_tile(ui, art, network, title, rect, false, false, 14.0) {
+            if art_tile(ui, art, network, title, rect, false, false, true, 14.0) {
                 chosen = Some(title.clone());
             }
             let label = fitted_text(
@@ -1406,19 +1456,38 @@ fn poster_grid_rows(
     chosen
 }
 
-/// The app's genre tiles: two rows that scroll sideways, each tile with the genre's name and
-/// a large faint initial in the corner. A tile opens that genre's catalog.
+/// The app's genre tiles on Home: a tile opens that genre's catalog.
 fn genre_tiles(ui: &mut Ui, inset: f32, mode: HomeMode, actions: &mut HomeActions) {
-    let kind = if mode == HomeMode::Movies {
+    if let Some(id) = genre_tile_rows(ui, inset, mode, None) {
+        actions.page = Some(Page::Browse(genre_kind(mode), id));
+    }
+    ui.add_space(SECTION_GAP);
+}
+
+/// Which TMDB genre list a mode's tiles use: anime are series.
+pub(crate) fn genre_kind(mode: HomeMode) -> Kind {
+    if mode == HomeMode::Movies {
         Kind::Movie
     } else {
         Kind::Tv
-    };
-    let genres = genre_list(kind);
+    }
+}
+
+/// The app's genre tiles: two rows that scroll sideways, each tile with the genre's name and
+/// a large faint initial in the corner; `selected` gets the accent outline. Returns the genre
+/// clicked.
+pub(crate) fn genre_tile_rows(
+    ui: &mut Ui,
+    inset: f32,
+    mode: HomeMode,
+    selected: Option<u32>,
+) -> Option<u32> {
+    let genres = genre_list(genre_kind(mode));
     let size = vec2(158.0, 78.0);
     let gap = 10.0;
+    let mut chosen = None;
     ScrollArea::horizontal()
-        .id_salt(("genre tiles", mode))
+        .id_salt(("genre tiles", mode, selected.is_some()))
         .auto_shrink([false, true])
         .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
         .show(ui, |ui| {
@@ -1433,15 +1502,27 @@ fn genre_tiles(ui: &mut Ui, inset: f32, mode: HomeMode, actions: &mut HomeAction
                             column.min + vec2(0.0, row as f32 * (size.y + gap)),
                             size,
                         );
+                        let active = selected == Some(*id);
                         let response = ui
-                            .interact(rect, Id::new(("genre tile", mode, *id)), Sense::click())
+                            .interact(rect, ui.id().with(("genre tile", *id)), Sense::click())
                             .on_hover_cursor(CursorIcon::PointingHand);
                         let painter = ui.painter_at(rect);
-                        painter.rect_filled(
-                            rect,
-                            18,
-                            if response.hovered() { HOVER } else { CARD },
-                        );
+                        let fill = if active {
+                            ACCENT.gamma_multiply(0.22)
+                        } else if response.hovered() {
+                            HOVER
+                        } else {
+                            CARD
+                        };
+                        painter.rect_filled(rect, 18, fill);
+                        if active {
+                            painter.rect_stroke(
+                                rect,
+                                18,
+                                Stroke::new(1.0_f32, ACCENT),
+                                StrokeKind::Inside,
+                            );
+                        }
                         painter.text(
                             rect.right_bottom() + vec2(6.0, 14.0),
                             Align2::RIGHT_BOTTOM,
@@ -1457,14 +1538,57 @@ fn genre_tiles(ui: &mut Ui, inset: f32, mode: HomeMode, actions: &mut HomeAction
                             TEXT,
                         );
                         if response.clicked() {
-                            actions.page = Some(Page::Browse(kind, *id));
+                            chosen = Some(*id);
                         }
                     }
                 }
                 ui.add_space(inset);
             });
         });
-    ui.add_space(SECTION_GAP);
+    chosen
+}
+
+/// The app's Discover grid: posters with the title over a fade and a rating badge, and year
+/// · genre under each. Returns the title clicked.
+pub(crate) fn discover_grid(
+    ui: &mut Ui,
+    art: &mut Artwork,
+    network: &Network,
+    titles: &[Title],
+) -> Option<Title> {
+    let width = ui.available_width();
+    let gap = 10.0;
+    let columns = ((width + gap) / (170.0 + gap)).floor().clamp(3.0, 8.0) as usize;
+    let poster = (width - gap * (columns - 1) as f32) / columns as f32;
+    let mut chosen = None;
+    for chunk in titles.chunks(columns) {
+        let (row, _) = ui.allocate_exact_size(vec2(width, poster * 1.5 + 22.0), Sense::hover());
+        if !ui.is_rect_visible(row) {
+            ui.add_space(14.0);
+            continue;
+        }
+        for (index, title) in chunk.iter().enumerate() {
+            let rect = Rect::from_min_size(
+                row.min + vec2(index as f32 * (poster + gap), 0.0),
+                vec2(poster, poster * 1.5),
+            );
+            if art_tile(ui, art, network, title, rect, false, true, true, 14.0) {
+                chosen = Some(title.clone());
+            }
+            let label = fitted_text(
+                ui,
+                &year_and_genre(title),
+                medium(11.0),
+                SOFT_TEXT,
+                poster,
+                1,
+            );
+            ui.painter()
+                .galley(pos2(rect.left(), rect.bottom() + 5.0), label, SOFT_TEXT);
+        }
+        ui.add_space(14.0);
+    }
+    chosen
 }
 
 /// The app's Continue watching card: the title's artwork in landscape, a fade with the

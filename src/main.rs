@@ -7,6 +7,7 @@ mod mpv;
 mod pengu;
 mod player_ui;
 mod profiles;
+mod search;
 mod stream_server;
 mod style;
 
@@ -345,6 +346,10 @@ struct Vortex {
     search_history: Vec<String>,
     listing: Option<Listing>,
     discover_sort: &'static str,
+    /// Discover's genre, sort and year on the Search page.
+    discover: search::Discover,
+    /// The mode and filters the Search page's list was started for.
+    discover_shown: Option<(catalog::HomeMode, search::Discover)>,
     library: Vec<Title>,
     history: Vec<HistoryEntry>,
     history_offset: f32,
@@ -548,6 +553,8 @@ impl Vortex {
                 .unwrap_or_default(),
             listing: None,
             discover_sort: "popularity.desc",
+            discover: search::Discover::default(),
+            discover_shown: None,
             library: cc
                 .storage
                 .and_then(|storage| eframe::get_value(storage, LIBRARY))
@@ -769,8 +776,8 @@ impl Vortex {
         let painter = ui.painter();
         painter.rect(
             rect,
-            12,
-            BACKGROUND,
+            height / 2.0,
+            PANEL,
             Stroke::new(
                 1.0_f32,
                 if focused {
@@ -781,7 +788,7 @@ impl Vortex {
             ),
             StrokeKind::Inside,
         );
-        search_icon(painter, pos2(rect.left() + 22.0, rect.center().y), MUTED);
+        search_icon(painter, pos2(rect.left() + 26.0, rect.center().y), MUTED);
         let mut field_ui = ui.new_child(
             UiBuilder::new()
                 .id_salt(field)
@@ -792,9 +799,9 @@ impl Vortex {
             .id(field)
             .font(FontId::proportional(15.0))
             .frame(false)
-            .desired_width((width - 50.0).max(25.0))
+            .desired_width((width - 90.0).max(25.0))
             .margin(Margin {
-                left: 40,
+                left: 46,
                 right: 10,
                 top: 8,
                 bottom: 8,
@@ -1392,56 +1399,6 @@ fn draw_icon(painter: &Painter, icon: Icon, center: Pos2, size: f32, color: Colo
     }
 }
 
-/// A large button with an icon, drawn at `rect` (the website's hero and detail actions).
-fn action_button(
-    ui: &mut Ui,
-    rect: Rect,
-    id: impl std::hash::Hash,
-    icon: Icon,
-    text: &str,
-    primary: bool,
-    enabled: bool,
-) -> bool {
-    let response = ui.interact(rect, ui.make_persistent_id(id), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, text));
-    let hovered = enabled && (response.hovered() || response.has_focus());
-    let painter = ui.painter();
-    let fill = match (primary, hovered) {
-        (true, false) => TEXT,
-        (true, true) => Color32::from_gray(228),
-        (false, false) => Color32::from_white_alpha(24),
-        (false, true) => Color32::from_white_alpha(40),
-    };
-    painter.rect_filled(rect, 12, fill);
-    let color = if primary { INK } else { TEXT };
-    let color = if enabled {
-        color
-    } else {
-        color.gamma_multiply(0.5)
-    };
-    let font = semibold((rect.height() * 0.33).clamp(14.0, 17.0));
-    let galley = painter.layout_no_wrap(text.to_owned(), font, color);
-    let icon_size = rect.height() * 0.34;
-    let total = icon_size + 9.0 + galley.size().x;
-    let left = rect.center().x - total / 2.0;
-    draw_icon(
-        painter,
-        icon,
-        pos2(left + icon_size / 2.0, rect.center().y),
-        icon_size,
-        color,
-    );
-    painter.galley(
-        pos2(
-            left + icon_size + 9.0,
-            rect.center().y - galley.size().y / 2.0,
-        ),
-        galley,
-        color,
-    );
-    enabled && response.on_hover_cursor(CursorIcon::PointingHand).clicked()
-}
-
 /// The website's "Back" pill.
 fn back_pill(ui: &mut Ui, text: &str) -> bool {
     let font = semibold(13.0);
@@ -1705,6 +1662,7 @@ impl eframe::App for Vortex {
         {
             self.debug_autoplay(ctx);
             self.debug_details();
+            self.debug_search();
         }
         if self.profile_gate(ctx) {
             return;
@@ -1995,153 +1953,6 @@ impl Vortex {
                 }
             });
         });
-    }
-
-    fn search_page(&mut self, ui: &mut Ui) {
-        let mut chosen = None;
-        let mut browse = None;
-        let mut submit = false;
-        let mut clear_history = false;
-        let compact = ui.available_width() < 760.0;
-        surface(20, if compact { 20 } else { 28 }).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new("Search Vortex")
-                    .font(strong(if compact { 28.0 } else { 34.0 }))
-                    .extra_letter_spacing(-0.6),
-            );
-            ui.label(
-                RichText::new(
-                    "Type to search instantly. Recent searches stay saved on this device.",
-                )
-                .size(15.0)
-                .color(MUTED),
-            );
-            ui.add_space(20.0);
-            ui.horizontal(|ui| {
-                let width = ui.available_width() - 130.0;
-                if std::mem::take(&mut self.focus_search) {
-                    ui.memory_mut(|memory| memory.request_focus(Id::new(PANEL_SEARCH)));
-                }
-                self.search_input(
-                    ui,
-                    Id::new(PANEL_SEARCH),
-                    width.max(160.0),
-                    46.0,
-                    "Search movies, TV shows, dramas, anime...",
-                );
-                let (rect, _) = ui.allocate_exact_size(vec2(118.0, 46.0), Sense::hover());
-                submit = action_button(
-                    ui,
-                    rect,
-                    "search submit",
-                    Icon::Search,
-                    "Search",
-                    true,
-                    true,
-                );
-            });
-            ui.add_space(16.0);
-            // Every catalog page, now that there's no top bar to reach them from.
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                ui.label(RichText::new("Browse:").size(13.5).color(MUTED));
-                for (page, name) in BROWSE {
-                    if pill(ui, name, false, 30.0, 13.0).clicked() {
-                        browse = Some(page);
-                    }
-                }
-            });
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.label(RichText::new("Popular:").size(13.5).color(MUTED));
-                for query in [
-                    "One Piece",
-                    "Breaking Bad",
-                    "Solo Leveling",
-                    "Inception",
-                    "Demon Slayer",
-                ] {
-                    if pill(ui, query, false, 30.0, 13.0).clicked() {
-                        chosen = Some(query.to_owned());
-                    }
-                }
-            });
-            if !self.search_history.is_empty() {
-                ui.add_space(8.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.label(RichText::new("Recent:").size(13.5).color(MUTED));
-                    for query in self.search_history.iter().take(8) {
-                        if pill(ui, query, false, 30.0, 13.0).clicked() {
-                            chosen = Some(query.clone());
-                        }
-                    }
-                    clear_history = ui
-                        .add(
-                            Button::new(RichText::new("Clear").size(13.0).color(MUTED))
-                                .frame(false),
-                        )
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .clicked();
-                });
-            }
-        });
-        if clear_history {
-            self.search_history.clear();
-        }
-        if let Some(page) = browse {
-            self.navigate(page);
-            return;
-        }
-        if let Some(query) = chosen {
-            self.query = query;
-            submit = true;
-        }
-        if submit {
-            self.remember_search();
-            self.search_at = None;
-            self.load_search();
-        }
-        ui.add_space(32.0);
-        let poster_width = self.preferences.poster_size.width();
-        let mut open = None;
-        let mut next = false;
-        let query = self.query.trim().to_owned();
-        if query.is_empty() {
-            section_heading(ui, "Trending movies and series", 22.0);
-            ui.add_space(16.0);
-            let trending = self.trending_titles();
-            if trending.is_empty() {
-                loading(ui, "Loading trending titles…");
-            }
-            open = poster_grid(ui, &mut self.art, &self.network, &trending, poster_width);
-        } else {
-            section_heading(ui, &format!("Results for “{query}”"), 22.0);
-            ui.add_space(16.0);
-            if let Some(listing) = &self.listing {
-                open = poster_grid(
-                    ui,
-                    &mut self.art,
-                    &self.network,
-                    &listing.entries,
-                    poster_width,
-                );
-                next = listing_footer(ui, listing);
-            } else {
-                loading(ui, "Searching…");
-            }
-        }
-        if next {
-            self.next_page();
-        }
-        if let Some(title) = open {
-            if !query.is_empty() {
-                self.remember_search();
-            }
-            self.open_title(title);
-        }
     }
 
     fn catalog_screen(&mut self, ui: &mut Ui) {
