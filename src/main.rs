@@ -3,6 +3,7 @@
 mod catalog;
 mod extractor;
 mod player;
+mod profiles;
 mod screen_cast;
 mod stream_server;
 mod style;
@@ -14,6 +15,7 @@ use catalog::{
 use eframe::egui::{self, *};
 use extractor::{Extractor, Media, Server, Target};
 use player::{EmbeddedPlayer, PlayerEvent, PlayerMode};
+use profiles::{ProfileData, ProfileScreen, ProfileStore};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -349,6 +351,14 @@ struct Vortex {
     resolved_sender: mpsc::Sender<(u64, Result<Media, String>)>,
     resolved: mpsc::Receiver<(u64, Result<Media, String>)>,
     next_token: u64,
+    profiles: ProfileStore,
+    /// Library and history of the profiles not in use.
+    profile_data: HashMap<u32, ProfileData>,
+    /// The profile in use.
+    profile: Option<u32>,
+    profile_screen: Option<ProfileScreen>,
+    /// Deleted this session, so their saved data is cleared.
+    removed_profiles: Vec<u32>,
 }
 
 struct Playback {
@@ -465,7 +475,7 @@ impl Vortex {
             TextureOptions::LINEAR,
         );
         let (resolved_sender, resolved) = mpsc::channel();
-        Self {
+        let mut app = Self {
             session_open: false,
             network: Network::new(&cc.egui_ctx),
             art: Artwork::default(),
@@ -535,7 +545,14 @@ impl Vortex {
             resolved_sender,
             resolved,
             next_token: 0,
-        }
+            profiles: ProfileStore::default(),
+            profile_data: HashMap::new(),
+            profile: None,
+            profile_screen: None,
+            removed_profiles: Vec::new(),
+        };
+        app.load_profiles(cc.storage);
+        app
     }
 
     fn token(&mut self) -> u64 {
@@ -1003,6 +1020,7 @@ impl Vortex {
             self.focus_search = true;
         }
         let mut next = None;
+        let mut menu = None;
         let page = self.page;
         let response = Area::new(Id::new("navigation"))
             .order(Order::Foreground)
@@ -1089,11 +1107,16 @@ impl Vortex {
                             {
                                 next = Some(Page::Settings);
                             }
+                            menu = self.profile_menu(ui);
                         });
                     });
             })
             .response;
         self.nav_rect = Some(response.rect);
+        if let Some(choice) = menu {
+            self.profile_menu_action(choice);
+            return;
+        }
         if let Some(page) = next {
             if page == Page::Search {
                 self.begin_search();
@@ -1774,9 +1797,7 @@ fn genre_list(kind: Kind) -> &'static [(u32, &'static str)] {
 
 impl eframe::App for Vortex {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        eframe::set_value(storage, LIBRARY, &self.library);
-        eframe::set_value(storage, HISTORY, &self.history);
-        eframe::set_value(storage, SEARCH_HISTORY, &self.search_history);
+        self.save_profiles(storage);
         eframe::set_value(storage, PREFERENCES, &self.preferences);
     }
 
@@ -1797,6 +1818,11 @@ impl eframe::App for Vortex {
             }
         }
         self.player_surface = None;
+        if self.profile_gate(ctx) {
+            self.player_fullscreen = false;
+            self.sync_player(ctx, frame);
+            return;
+        }
         if self.player_fullscreen {
             self.nav_rect = None;
             self.fullscreen_player(ctx, frame);
@@ -2389,8 +2415,9 @@ impl Vortex {
             return;
         }
         ui.add_space(16.0);
-        page_header(ui, "Settings", "Playback and appearance.", |_| {});
+        page_header(ui, "Settings", "Profiles, playback and appearance.", |_| {});
         ui.add_space(22.0);
+        self.profile_settings(ui);
         let card = |ui: &mut Ui, heading: &str, body: &mut dyn FnMut(&mut Ui)| {
             surface(16, 22).show(ui, |ui| {
                 ui.set_width(ui.available_width().min(640.0));

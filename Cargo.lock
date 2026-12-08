@@ -4381,6 +4381,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "time",
  "url",
  "webkit2gtk",
