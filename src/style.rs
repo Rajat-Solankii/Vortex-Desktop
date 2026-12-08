@@ -1,5 +1,5 @@
 //! The Vortex app's look (its White theme): a near-black page, raised #1A1A1A surfaces,
-//! #222222 cards, white primary buttons and accents.
+//! #222222 cards, white primary buttons and accents, set in Inter.
 
 use eframe::egui::{self, *};
 
@@ -33,11 +33,11 @@ pub const INK: Color32 = Color32::from_rgb(0x11, 0x11, 0x11);
 pub const SECONDARY: Color32 = Color32::from_rgba_premultiplied(26, 26, 26, 26);
 pub const SECONDARY_HOVER: Color32 = Color32::from_rgba_premultiplied(41, 41, 41, 41);
 
-const REGULAR: &str = "Plus Jakarta Sans";
-const MEDIUM: &str = "Plus Jakarta Sans Medium";
-const SEMIBOLD: &str = "Plus Jakarta Sans SemiBold";
-const BOLD: &str = "Plus Jakarta Sans Bold";
-const EXTRABOLD: &str = "Plus Jakarta Sans ExtraBold";
+const REGULAR: &str = "Inter";
+const MEDIUM: &str = "Inter Medium";
+const SEMIBOLD: &str = "Inter SemiBold";
+const BOLD: &str = "Inter Bold";
+const EXTRABOLD: &str = "Inter ExtraBold";
 
 pub fn medium(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(MEDIUM.into()))
@@ -66,25 +66,16 @@ pub fn muted(text: impl Into<String>) -> RichText {
 pub fn setup(ctx: &Context) {
     let mut fonts = FontDefinitions::default();
     for (name, bytes) in [
-        (
-            REGULAR,
-            &include_bytes!("../assets/PlusJakartaSans-Regular.ttf")[..],
-        ),
-        (
-            MEDIUM,
-            &include_bytes!("../assets/PlusJakartaSans-Medium.ttf")[..],
-        ),
+        (REGULAR, &include_bytes!("../assets/Inter-Regular.ttf")[..]),
+        (MEDIUM, &include_bytes!("../assets/Inter-Medium.ttf")[..]),
         (
             SEMIBOLD,
-            &include_bytes!("../assets/PlusJakartaSans-SemiBold.ttf")[..],
+            &include_bytes!("../assets/Inter-SemiBold.ttf")[..],
         ),
-        (
-            BOLD,
-            &include_bytes!("../assets/PlusJakartaSans-Bold.ttf")[..],
-        ),
+        (BOLD, &include_bytes!("../assets/Inter-Bold.ttf")[..]),
         (
             EXTRABOLD,
-            &include_bytes!("../assets/PlusJakartaSans-ExtraBold.ttf")[..],
+            &include_bytes!("../assets/Inter-ExtraBold.ttf")[..],
         ),
     ] {
         fonts

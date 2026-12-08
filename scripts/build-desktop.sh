@@ -28,7 +28,7 @@ cargo test --locked --release --target-dir "$target_dir"
 cargo build --locked --release --target-dir "$target_dir"
 
 mkdir -p -- "$stage" "$output_dir"
-cp -- LICENSE README.md assets/PlusJakartaSans-OFL.txt "$stage/"
+cp -- LICENSE README.md assets/Inter-OFL.txt "$stage/"
 
 case "$artifact" in
     vortex-windows-x64)
@@ -81,6 +81,6 @@ PLIST
 esac
 
 archive=$output_dir/$artifact.tar.gz
-COPYFILE_DISABLE=1 tar -czf "$archive" -C "$stage" "$payload" LICENSE README.md PlusJakartaSans-OFL.txt
+COPYFILE_DISABLE=1 tar -czf "$archive" -C "$stage" "$payload" LICENSE README.md Inter-OFL.txt
 tar -tzf "$archive"
 printf '\nCreated %s\n' "$archive"

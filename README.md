@@ -6,7 +6,7 @@
 
 A native Rust desktop app based on the streaming catalog of the Vortex website. It uses egui/eframe for Windows, Linux (X11 and Wayland), and macOS (Apple silicon and Intel).
 
-The app follows the Vortex website's design: the same `#0f0f14` page, Plus Jakarta Sans, white primary buttons, and a floating glass navigation bar with Home, Movies, TV Shows, Anime, Dramas and Genres, plus Search, Library and Settings. In a narrow window the links move into a **Browse** menu with every catalog. Open Search with Ctrl+K on Windows/Linux, ⌘K on macOS, or `/`.
+The app follows the Vortex Android app's design: the same `#0D0D0D` page, `#1A1A1A` and `#222222` surfaces, white primary buttons, and a floating tab bar at the bottom with Home, Search, Library and Profile. Catalog pages (Movies, TV Shows, Anime, Dramas, Genres and more) open from the Browse chips on Search. Open Search with Ctrl+K on Windows/Linux, ⌘K on macOS, or `/`.
 
 There is no account or sign-in. Instead, as in the Vortex app's no-account mode, Vortex keeps up to six local **profiles** on this device and asks "Who's watching?" at launch. Each profile has its own name, colour, library, watch history and recent searches. A profile can be locked with a 4-digit PIN, which is stored only as a salted SHA-256 hash; after five wrong tries the PIN screen waits 30 seconds. A forgotten PIN can't be recovered, but the profile can be deleted from the PIN screen. Switch or manage profiles from the avatar at the end of the navigation bar or from Settings, where you can also choose to open the last profile at launch (locked profiles still ask for their PIN). On first launch after updating, the existing library and history move into the first profile you create.
 
@@ -74,4 +74,4 @@ The build setting keeps the URL out of the source files. The installed app’s n
 
 ## Third-party attribution
 
-The app icon and logo are the Vortex website's round logo. Its stream extraction is ported from Vortex Mobile's `VortexMediaExtractor`. The bundled Plus Jakarta Sans font is covered by the [SIL Open Font License](assets/PlusJakartaSans-OFL.txt).
+The app icon and logo are the Vortex website's round logo. Its stream extraction is ported from Vortex Mobile's `VortexMediaExtractor`. The bundled Inter font is covered by the [SIL Open Font License](assets/Inter-OFL.txt).
