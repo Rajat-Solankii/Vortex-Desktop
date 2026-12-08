@@ -21,3 +21,13 @@ url = "2.5"
 
 [build-dependencies]
 winresource = "0.1.34"
+
+[workspace]
+members = [".", "installer"]
+default-members = ["."]
+
+# The installer's build script compresses Vortex into it; an optimised zstd keeps that quick.
+[profile.release.build-override]
+opt-level = 3
+[profile.dev.build-override]
+opt-level = 3

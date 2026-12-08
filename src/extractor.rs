@@ -1165,6 +1165,59 @@ mod tests {
 
     const EMBED: &str = "https://rozgarlelo.modiplay.xyz/embed/tmdb/movie?id=550";
 
+    /// Checks every server against the live sites:
+    /// `cargo test live_servers -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "uses the network"]
+    fn live_servers() {
+        let extractor = Extractor::default();
+        let targets = [
+            Target {
+                tmdb_id: 550,
+                season: 1,
+                episode: 1,
+                series: false,
+            },
+            Target {
+                tmdb_id: 1396,
+                season: 1,
+                episode: 1,
+                series: true,
+            },
+        ];
+        for target in targets {
+            for server in Server::ALL {
+                let url = server.embed_url(&target);
+                let started = Instant::now();
+                let page = extractor.get(&url, &[("Accept", "text/html,*/*".to_owned())], 3 << 20);
+                let summary = match &page {
+                    Some(page) => format!(
+                        "HTTP {} {} bytes{}",
+                        page.status,
+                        page.body.len(),
+                        if looks_like_bot_challenge(&page.body) {
+                            " (bot challenge)"
+                        } else {
+                            ""
+                        }
+                    ),
+                    None => "no response".to_owned(),
+                };
+                let media = extractor.extract_via_http(server, &url);
+                println!(
+                    "{:<9} {:<6} {:<40} -> {} in {:.1}s",
+                    server.short_label(),
+                    if target.series { "tv" } else { "movie" },
+                    summary,
+                    media
+                        .map(|media| media.url.chars().take(60).collect::<String>())
+                        .unwrap_or_else(|| "FAILED".to_owned()),
+                    started.elapsed().as_secs_f32()
+                );
+            }
+        }
+    }
+
     #[test]
     fn builds_embed_urls_for_movies_and_episodes() {
         let movie = Target {

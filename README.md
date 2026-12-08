@@ -76,7 +76,7 @@ Each run also posts the packages to a Telegram channel through Telegram's API (`
 
 Unsigned builds still work, but Windows SmartScreen shows "Windows protected your PC" and macOS Gatekeeper blocks the app. Signing needs a certificate issued in the publisher's name; the workflow signs automatically once these secrets exist:
 
-- **Windows**: an OV code signing certificate from SSL.com with eSigner cloud signing (`ES_USERNAME`, `ES_PASSWORD`, `ES_CREDENTIAL_ID`, `ES_TOTP_SECRET`). The app and the installer are signed and timestamped. SmartScreen warnings fade as the signed downloads build reputation. Set the `VORTEX_PUBLISHER` Actions variable to the publisher name the installer shows.
+- **Windows**: an OV code signing certificate from SSL.com with eSigner cloud signing (`ES_USERNAME`, `ES_PASSWORD`, `ES_CREDENTIAL_ID`, `ES_TOTP_SECRET`). The app and the installer are signed and timestamped. SmartScreen warnings fade as the signed downloads build reputation.
 - **macOS**: an Apple Developer Program membership. Export the *Developer ID Application* certificate as a `.p12` and save it base64-encoded as `MACOS_CERTIFICATE_P12` with `MACOS_CERTIFICATE_PASSWORD`; add `APPLE_ID`, `APPLE_TEAM_ID` and an app-specific password as `APPLE_APP_PASSWORD` to notarize the disk image.
 - **Linux** packages are not signed.
 

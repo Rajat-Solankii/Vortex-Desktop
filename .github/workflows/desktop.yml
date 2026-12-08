@@ -75,15 +75,30 @@ jobs:
           override: true
           malware_block: false
           environment_name: PROD
-      - name: Build the installer
-        shell: pwsh
-        env:
-          PUBLISHER: ${{ vars.VORTEX_PUBLISHER || github.repository_owner }}
+      - name: Build the uninstaller
+        # The installer program built without a payload is the uninstaller; it ships inside.
+        shell: bash
         run: |
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y; }
-          & $iscc "/DAppVersion=$env:VERSION" "/DPublisher=$env:PUBLISHER" "/DSourceDir=$PWD\stage" "/DOutputDir=$PWD\dist" scripts\windows-installer.iss
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --release -p vortex-setup
+          cp target/release/vortex-setup.exe stage/uninstall.exe
+      - name: Sign the uninstaller
+        if: env.SIGN == 'true'
+        uses: sslcom/esigner-codesign@develop
+        with:
+          command: sign
+          username: ${{ secrets.ES_USERNAME }}
+          password: ${{ secrets.ES_PASSWORD }}
+          credential_id: ${{ secrets.ES_CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.ES_TOTP_SECRET }}
+          file_path: ${{ github.workspace }}/stage/uninstall.exe
+          override: true
+          malware_block: false
+          environment_name: PROD
+      - name: Build the installer
+        shell: bash
+        run: |
+          VORTEX_PAYLOAD_DIR="$(cygpath -w "$PWD/stage")" cargo build --locked --release -p vortex-setup
+          cp target/release/vortex-setup.exe dist/Vortex-Setup-windows-x64.exe
 
       - name: Sign the installer
         if: env.SIGN == 'true'
@@ -101,13 +116,13 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          (cd stage && 7z a -tzip ../dist/Vortex-windows-x64-portable.zip . >/dev/null)
+          (cd stage && 7z a -tzip ../dist/Vortex-windows-x64-portable.zip . '-x!uninstall.exe' >/dev/null)
           ls -l dist
       - name: Check signatures
         if: env.SIGN == 'true'
         shell: pwsh
         run: |
-          foreach ($file in 'stage\vortex-desktop.exe', 'dist\Vortex-Setup-windows-x64.exe') {
+          foreach ($file in 'stage\vortex-desktop.exe', 'stage\uninstall.exe', 'dist\Vortex-Setup-windows-x64.exe') {
             $signature = Get-AuthenticodeSignature $file
             "$file : $($signature.Status) — $($signature.SignerCertificate.Subject)"
             if ($signature.Status -ne 'Valid') { exit 1 }
