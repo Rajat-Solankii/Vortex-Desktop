@@ -8,6 +8,7 @@ mod pengu;
 mod player_ui;
 mod profiles;
 mod search;
+mod settings;
 mod stream_server;
 mod style;
 
@@ -346,6 +347,8 @@ struct Vortex {
     search_history: Vec<String>,
     listing: Option<Listing>,
     discover_sort: &'static str,
+    /// The Settings page shown, or the settings home.
+    settings_section: Option<settings::Section>,
     /// Discover's genre, sort and year on the Search page.
     discover: search::Discover,
     /// The mode and filters the Search page's list was started for.
@@ -456,6 +459,13 @@ struct Preferences {
     server: usize,
     /// The Home switch: Movies, Series or Anime.
     home_mode: catalog::HomeMode,
+    /// mpv's subtitle font size (Settings → Subtitles).
+    subtitle_size: u32,
+    /// Preferred subtitle languages as an mpv list; empty starts videos without subtitles.
+    subtitle_languages: String,
+    /// Preferred audio languages as an mpv list; empty keeps the stream's own.
+    audio_languages: String,
+    show_continue_watching: bool,
     /// The viewer's signed-in PenguPlay addon link; empty until added in Settings.
     pengu_link: String,
     pengu_enabled: bool,
@@ -469,6 +479,10 @@ impl Default for Preferences {
             autoplay_next: true,
             server: 0,
             home_mode: catalog::HomeMode::Movies,
+            subtitle_size: 46,
+            subtitle_languages: "en,eng".to_owned(),
+            audio_languages: "en,eng,hi,hin".to_owned(),
+            show_continue_watching: true,
             pengu_link: String::new(),
             pengu_enabled: false,
         }
@@ -553,6 +567,7 @@ impl Vortex {
                 .unwrap_or_default(),
             listing: None,
             discover_sort: "popularity.desc",
+            settings_section: None,
             discover: search::Discover::default(),
             discover_shown: None,
             library: cc
@@ -595,6 +610,7 @@ impl Vortex {
             pengu_invalid: false,
         };
         app.mpv = mpv::Mpv::new(cc);
+        app.apply_player_preferences();
         app.load_profiles(cc.storage);
         app
     }
@@ -627,6 +643,7 @@ impl Vortex {
     }
 
     fn navigate(&mut self, page: Page) {
+        self.settings_section = None;
         self.stop_playback();
         self.coming_soon = None;
         self.detail = None;
@@ -1663,6 +1680,7 @@ impl eframe::App for Vortex {
             self.debug_autoplay(ctx);
             self.debug_details();
             self.debug_search();
+            self.debug_settings();
         }
         if self.profile_gate(ctx) {
             return;
@@ -1680,6 +1698,8 @@ impl eframe::App for Vortex {
         {
             if self.detail.is_some() {
                 self.back_from_title();
+            } else if self.page == Page::Settings && self.settings_section.is_some() {
+                // The settings page goes back to the settings home itself.
             } else if self.page != Page::Home && !ctx.wants_keyboard_input() {
                 self.go_back();
             }
@@ -1786,173 +1806,6 @@ impl Vortex {
         if let Some(page) = page {
             self.navigate(page);
         }
-    }
-
-    fn settings(&mut self, ui: &mut Ui) {
-        page_header(ui, "Settings", "Profiles, playback and appearance.", |_| {});
-        ui.add_space(22.0);
-        self.profile_settings(ui);
-        let card = |ui: &mut Ui, heading: &str, body: &mut dyn FnMut(&mut Ui)| {
-            surface(16, 22).show(ui, |ui| {
-                ui.set_width(ui.available_width().min(640.0));
-                ui.label(label(heading, 19.0));
-                ui.add_space(8.0);
-                body(ui);
-            });
-            ui.add_space(16.0);
-        };
-        let preferences = &mut self.preferences;
-        card(ui, "Playback", &mut |ui| {
-            ui.checkbox(
-                &mut preferences.autoplay_next,
-                "Play the next episode automatically",
-            );
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Default server");
-                ComboBox::from_id_salt("settings server")
-                    .width(220.0)
-                    .selected_text(server_name(preferences.server))
-                    .show_ui(ui, |ui| {
-                        for index in 0..=Server::ALL.len() {
-                            ui.selectable_value(&mut preferences.server, index, server_name(index));
-                        }
-                    });
-            });
-            ui.label(
-                RichText::new(
-                    "Player keys: Space play/pause · ←/→ seek 10s · ↑/↓ volume · \
-                     F fullscreen · M mute · N next episode",
-                )
-                .size(12.5)
-                .color(MUTED),
-            );
-        });
-        let (pengu_input, pengu_invalid) = (&mut self.pengu_input, &mut self.pengu_invalid);
-        card(ui, "Sources", &mut |ui| {
-            ui.label(
-                RichText::new("Where Vortex finds streams")
-                    .size(13.0)
-                    .color(MUTED),
-            );
-            ui.add_space(10.0);
-            ui.label(RichText::new("Vortex servers").font(semibold(15.0)));
-            ui.label(
-                RichText::new("Built in · always on")
-                    .size(13.0)
-                    .color(MUTED),
-            );
-            ui.add_space(14.0);
-            let configured = !preferences.pengu_link.is_empty();
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(pengu::NAME).font(semibold(15.0)));
-                    let status = if !configured {
-                        "Disabled · add your PenguPlay link to enable"
-                    } else if preferences.pengu_enabled {
-                        "Enabled · streams show as a separate group in Sources"
-                    } else {
-                        "Off · your link is saved"
-                    };
-                    ui.label(RichText::new(status).size(13.0).color(MUTED));
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_enabled_ui(configured, |ui| {
-                        ui.checkbox(&mut preferences.pengu_enabled, "");
-                    });
-                });
-            });
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new(if configured {
-                    "Saved. Your link is hidden for privacy."
-                } else {
-                    "Sign in to PenguPlay, copy your personal addon link (it ends in                      manifest.json) and paste it here. Without a signed-in link PenguPlay                      only returns a \"You must sign in\" stream."
-                })
-                .size(12.5)
-                .color(MUTED),
-            );
-            ui.add_space(8.0);
-            if !configured {
-                let response = ui.add(
-                    TextEdit::singleline(pengu_input)
-                        .hint_text("PenguPlay addon link")
-                        .password(true)
-                        .desired_width(ui.available_width().min(520.0)),
-                );
-                if response.changed() {
-                    *pengu_invalid = false;
-                }
-                if *pengu_invalid {
-                    ui.label(
-                        RichText::new("That isn't a pengu.uk link")
-                            .size(12.5)
-                            .color(DANGER),
-                    );
-                }
-            }
-            ui.horizontal(|ui| {
-                if !configured
-                    && ui
-                        .add_enabled(!pengu_input.trim().is_empty(), Button::new("Save link"))
-                        .clicked()
-                {
-                    match pengu::normalize_link(pengu_input) {
-                        Some(link) => {
-                            preferences.pengu_link = link;
-                            preferences.pengu_enabled = true;
-                            pengu_input.clear();
-                        }
-                        None => *pengu_invalid = true,
-                    }
-                }
-                if ui.button("Open pengu.uk").clicked() {
-                    ui.ctx().open_url(OpenUrl::new_tab(pengu::WEBSITE_URL));
-                }
-                if configured && ui.button("Remove link").clicked() {
-                    preferences.pengu_link.clear();
-                    preferences.pengu_enabled = false;
-                }
-            });
-        });
-        card(ui, "Appearance", &mut |ui| {
-            ui.checkbox(
-                &mut preferences.autoplay_featured,
-                "Rotate featured titles on the home page",
-            );
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Poster size");
-                for (size, name) in [
-                    (PosterSize::Compact, "Compact"),
-                    (PosterSize::Standard, "Standard"),
-                    (PosterSize::Large, "Large"),
-                ] {
-                    if pill(ui, name, preferences.poster_size == size, 32.0, 13.0).clicked() {
-                        preferences.poster_size = size;
-                    }
-                }
-            });
-        });
-        card(ui, "About", &mut |ui| {
-            ui.label(
-                RichText::new(concat!("Vortex for desktop ", env!("CARGO_PKG_VERSION")))
-                    .size(13.0)
-                    .color(MUTED),
-            );
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                let site = site_url();
-                for (path, name) in [
-                    ("dmca", "DMCA policy"),
-                    ("terms", "Terms of service"),
-                    ("privacy", "Privacy policy"),
-                ] {
-                    if ui.button(name).clicked() {
-                        ui.ctx()
-                            .open_url(OpenUrl::new_tab(format!("{site}/{path}")));
-                    }
-                }
-            });
-        });
     }
 
     fn catalog_screen(&mut self, ui: &mut Ui) {

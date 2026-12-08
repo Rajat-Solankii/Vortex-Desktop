@@ -643,60 +643,6 @@ impl Vortex {
             MenuChoice::Manage => self.show_profiles(true),
         }
     }
-
-    /// The Profiles card on the Settings page.
-    pub fn profile_settings(&mut self, ui: &mut Ui) {
-        surface(16, 22).show(ui, |ui| {
-            ui.set_width(ui.available_width().min(640.0));
-            ui.label(label("Profiles", 19.0));
-            ui.add_space(8.0);
-            if let Some(profile) = self.active_profile().cloned() {
-                ui.horizontal(|ui| {
-                    avatar(ui, &profile, 36.0, 10);
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new(&profile.name)
-                                .font(semibold(15.0))
-                                .color(TEXT),
-                        );
-                        ui.label(
-                            RichText::new(if profile.locked() {
-                                "Watching now · locked with a PIN"
-                            } else {
-                                "Watching now"
-                            })
-                            .size(12.5)
-                            .color(MUTED),
-                        );
-                    });
-                });
-                ui.add_space(6.0);
-            }
-            ui.checkbox(
-                &mut self.profiles.remember_last,
-                "Open the last profile when Vortex starts",
-            )
-            .on_hover_text("Locked profiles always ask for their PIN.");
-            ui.label(
-                RichText::new(
-                    "Profiles stay on this device. Each one has its own library, watch \
-                     history and recent searches. There is no account or sign-in.",
-                )
-                .size(12.5)
-                .color(MUTED),
-            );
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if pill(ui, "Switch profile", false, 32.0, 13.0).clicked() {
-                    self.show_profiles(false);
-                }
-                if pill(ui, "Manage profiles", false, 32.0, 13.0).clicked() {
-                    self.show_profiles(true);
-                }
-            });
-        });
-        ui.add_space(16.0);
-    }
 }
 
 /// What the navigation bar's profile menu asks for.

@@ -519,7 +519,12 @@ fn surprise_button(ui: &mut Ui) -> bool {
 
 /// The app's drop-down chip: a pill with the current choice and a chevron, opening a list.
 /// Returns the index chosen.
-fn dropdown_chip(ui: &mut Ui, id: &str, current: &str, options: &[&str]) -> Option<usize> {
+pub(crate) fn dropdown_chip(
+    ui: &mut Ui,
+    id: &str,
+    current: &str,
+    options: &[&str],
+) -> Option<usize> {
     let galley = ui
         .painter()
         .layout_no_wrap(current.to_owned(), semibold(14.0), TEXT);

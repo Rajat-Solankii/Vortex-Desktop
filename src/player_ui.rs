@@ -136,6 +136,36 @@ pub fn missing_mpv(error: &str) -> String {
 }
 
 impl Vortex {
+    /// Debug builds only: `VORTEX_DEBUG_SETTINGS=<page>` opens Settings on that page
+    /// (playback, subtitles, sources, layout, home, advanced, about, profiles, shortcuts), or on
+    /// its home for `1`.
+    #[cfg(debug_assertions)]
+    pub fn debug_settings(&mut self) {
+        use crate::settings::Section;
+        let Some(page) = std::env::var("VORTEX_DEBUG_SETTINGS")
+            .ok()
+            .filter(|page| !page.is_empty())
+        else {
+            return;
+        };
+        self.debug_profile();
+        // SAFETY: only read on the UI thread, before anything else reads it.
+        unsafe { std::env::remove_var("VORTEX_DEBUG_SETTINGS") };
+        self.navigate(Page::Settings);
+        self.settings_section = match page.as_str() {
+            "playback" => Some(Section::Playback),
+            "subtitles" => Some(Section::Subtitles),
+            "sources" => Some(Section::Sources),
+            "layout" => Some(Section::Layout),
+            "home" => Some(Section::Homescreen),
+            "advanced" => Some(Section::Advanced),
+            "about" => Some(Section::About),
+            "profiles" => Some(Section::Profiles),
+            "shortcuts" => Some(Section::Shortcuts),
+            _ => None,
+        };
+    }
+
     /// Debug builds only: `VORTEX_DEBUG_SEARCH=<query>` opens Search with that query, or
     /// with an empty box for `1`, so it can be checked without clicking.
     #[cfg(debug_assertions)]

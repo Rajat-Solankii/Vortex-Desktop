@@ -438,6 +438,9 @@ impl Vortex {
     /// The app's Continue watching: landscape cards with the episode, a percentage badge and
     /// a thin progress bar, for the current mode.
     fn home_continue_watching(&mut self, ui: &mut Ui, inset: f32, actions: &mut HomeActions) {
+        if !self.preferences.show_continue_watching {
+            return;
+        }
         let mode = self.preferences.home_mode;
         let entries: Vec<HistoryEntry> = self
             .history

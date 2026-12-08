@@ -347,6 +347,8 @@ pub struct Mpv {
     pending_subtitles: Vec<(String, String, String)>,
     fit: Fit,
     rendered_once: bool,
+    /// Settings → Subtitles → Off: every stream starts without subtitles.
+    subtitles_off: bool,
 }
 
 /// While the render context is created, mpv resolves OpenGL functions through this.
@@ -496,6 +498,7 @@ impl Mpv {
                 pending_subtitles: Vec::new(),
                 fit: Fit::Fit,
                 rendered_once: false,
+                subtitles_off: false,
             })
         }
     }
@@ -553,9 +556,26 @@ impl Mpv {
             },
         );
         self.set("pause", "no");
+        self.set("sid", if self.subtitles_off { "no" } else { "auto" });
         if let Err(error) = self.command(&["loadfile", url, "replace"]) {
             self.state.error = Some(error);
         }
+    }
+
+    /// The viewer's subtitle size and preferred subtitle and audio languages (mpv language
+    /// lists such as "en,eng"); no subtitle language turns subtitles off by default.
+    pub fn apply_preferences(
+        &mut self,
+        subtitle_size: u32,
+        subtitle_languages: Option<&str>,
+        audio_languages: &str,
+    ) {
+        self.set("sub-font-size", &subtitle_size.to_string());
+        self.subtitles_off = subtitle_languages.is_none();
+        if let Some(languages) = subtitle_languages {
+            self.set("slang", languages);
+        }
+        self.set("alang", audio_languages);
     }
 
     pub fn stop(&mut self) {
