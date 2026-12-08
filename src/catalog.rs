@@ -273,6 +273,8 @@ pub struct Episode {
     pub still_path: Option<String>,
     pub air_date: Option<String>,
     #[serde(default)]
+    pub season_number: Option<u32>,
+    #[serde(default)]
     pub runtime: Option<u32>,
 }
 
@@ -801,6 +803,55 @@ fn request<T: DeserializeOwned>(
 struct ExternalIds {
     #[serde(default)]
     imdb_id: Option<String>,
+}
+
+/// A client for one-off catalog requests made on worker threads.
+fn shared_client() -> &'static Result<Client, String> {
+    static CLIENT: std::sync::OnceLock<Result<Client, String>> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        Client::builder()
+            .timeout(Duration::from_secs(15))
+            .connect_timeout(Duration::from_secs(5))
+            .user_agent(concat!("VortexDesktop/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|error| error.to_string())
+    })
+}
+
+/// A catalog page's titles, fetched on the calling thread.
+pub fn fetch_titles(query: Query) -> Result<Vec<Title>, String> {
+    request::<Catalog>(shared_client(), query).map(|catalog| catalog.results)
+}
+
+/// A title's details (dates, seasons), fetched on the calling thread.
+pub fn fetch_title(kind: Kind, id: u32) -> Result<Title, String> {
+    request(shared_client(), Query::new(format!("{}/{id}", kind.path())))
+}
+
+#[derive(Deserialize)]
+pub struct EpisodeRef {
+    pub season_number: u32,
+}
+
+/// Which seasons of a series aired last and air next.
+#[derive(Deserialize)]
+pub struct Schedule {
+    #[serde(default)]
+    pub last_episode_to_air: Option<EpisodeRef>,
+    #[serde(default)]
+    pub next_episode_to_air: Option<EpisodeRef>,
+}
+
+pub fn fetch_schedule(id: u32) -> Result<Schedule, String> {
+    request(shared_client(), Query::new(format!("tv/{id}")))
+}
+
+pub fn fetch_season(id: u32, season: u32) -> Result<Vec<Episode>, String> {
+    request::<SeasonDetails>(
+        shared_client(),
+        Query::new(format!("tv/{id}/season/{season}")),
+    )
+    .map(|data| data.episodes)
 }
 
 /// The title's IMDb id ("tt…"), which addon sources such as PenguPlay key their streams by.

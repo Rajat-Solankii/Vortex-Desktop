@@ -92,6 +92,7 @@ struct LibraryActions {
     layout: Option<Layout>,
     sort: Option<Sort>,
     clear_history: bool,
+    calendar: bool,
 }
 
 impl Vortex {
@@ -105,6 +106,11 @@ impl Vortex {
             ui.set_width(ui.available_width());
             ui.label(RichText::new("Library").font(display(34.0)).color(TEXT));
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if icon_button(ui, "Episode calendar", |painter, center, color| {
+                    calendar_icon(painter, center, color);
+                }) {
+                    actions.calendar = true;
+                }
                 if !filters.history {
                     let next = if layout == Layout::Rows {
                         Layout::Grid
@@ -157,6 +163,10 @@ impl Vortex {
             self.saved_grid(ui, filters, &mut actions);
         }
 
+        if actions.calendar {
+            self.navigate(Page::Calendar);
+            return;
+        }
         if let Some(filters) = actions.filters {
             self.library_filters = filters;
         }
@@ -514,6 +524,26 @@ fn icon_button(ui: &mut Ui, hint: &str, icon: impl FnOnce(&Painter, Pos2, Color3
     }
     icon(ui.painter(), rect.center(), SOFT_TEXT);
     response.clicked()
+}
+
+/// Material's CalendarMonth.
+fn calendar_icon(painter: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.8_f32, color);
+    let body = Rect::from_center_size(center + vec2(0.0, 1.0), vec2(18.0, 16.0));
+    painter.rect_stroke(body, 3, stroke, StrokeKind::Middle);
+    painter.line_segment(
+        [
+            pos2(body.left(), body.top() + 5.0),
+            pos2(body.right(), body.top() + 5.0),
+        ],
+        stroke,
+    );
+    for x in [-4.5, 4.5] {
+        painter.line_segment([center + vec2(x, -10.0), center + vec2(x, -5.0)], stroke);
+    }
+    for (x, y) in [(-4.5, 4.0), (0.0, 4.0), (4.5, 4.0)] {
+        painter.circle_filled(center + vec2(x, y), 1.4, color);
+    }
 }
 
 /// The app's layout icons: a 2×2 grid for "show as a grid", stacked bars for "as rows".

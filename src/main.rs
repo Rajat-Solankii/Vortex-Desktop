@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod calendar;
 mod catalog;
 mod extractor;
 mod home;
@@ -102,6 +103,7 @@ enum Page {
     Cartoons,
     Browse(Kind, u32),
     Library,
+    Calendar,
     Settings,
     Search,
     Providers,
@@ -335,6 +337,8 @@ struct Vortex {
     /// Pages to return to with Back.
     page_history: Vec<Page>,
     /// The Library page's tab: the watchlist or the watch history.
+    /// The episode calendar's place and loaded days.
+    calendar: calendar::State,
     /// The Library page's Saved/History choice and grid filters.
     library_filters: library::Filters,
     /// Focus the search field once it is shown.
@@ -548,6 +552,7 @@ impl Vortex {
             logo_requests: HashSet::new(),
             page_history: Vec::new(),
             library_filters: library::Filters::default(),
+            calendar: calendar::State::default(),
             focus_search: false,
             home: home_rows()
                 .into_iter()
@@ -912,6 +917,7 @@ impl Vortex {
     }
 
     fn receive(&mut self, ctx: &Context) {
+        self.receive_calendar();
         while let Ok(reply) = self.network.replies.try_recv() {
             match reply {
                 Reply::Providers(token, result) => {
@@ -1688,6 +1694,7 @@ impl eframe::App for Vortex {
             self.debug_search();
             self.debug_settings();
             self.debug_library();
+            self.debug_calendar();
         }
         if self.profile_gate(ctx) {
             return;
@@ -1744,6 +1751,7 @@ impl eframe::App for Vortex {
                                         Page::Search => self.search_page(ui),
                                         Page::Genres => self.genres(ui),
                                         Page::Library => self.library_page(ui),
+                                        Page::Calendar => self.calendar_page(ui),
                                         Page::Providers => self.providers_page(ui),
                                         _ => self.catalog_screen(ui),
                                     }
