@@ -21,6 +21,10 @@ pub const TEXT: Color32 = Color32::from_rgb(244, 244, 246);
 pub const MUTED: Color32 = Color32::from_rgb(156, 163, 175);
 /// Metadata text (`#d1d5db`).
 pub const SOFT_TEXT: Color32 = Color32::from_rgb(209, 213, 219);
+/// The app's accent (its White theme): the play button and the timeline.
+pub const ACCENT: Color32 = Color32::from_rgb(0xF5, 0xF5, 0xF5);
+/// Text and icons on the accent.
+pub const ON_ACCENT: Color32 = Color32::from_rgb(0x11, 0x11, 0x11);
 /// Text on white buttons.
 pub const INK: Color32 = Color32::from_rgb(15, 15, 20);
 /// The floating navigation bar: rgba(20, 20, 27, 0.82).

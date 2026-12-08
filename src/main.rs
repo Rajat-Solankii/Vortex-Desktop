@@ -335,6 +335,12 @@ struct Vortex {
     /// Controls stay visible until this moment.
     controls_until: Instant,
     player_panel: player_ui::Panel,
+    /// The player's lock: controls hidden until it's tapped again.
+    player_locked: bool,
+    /// The runtime pill shows the time left instead of position / length.
+    player_remaining: bool,
+    /// The action row shows every action, not only the first five.
+    player_more: bool,
     extractor: Arc<Extractor>,
     resolved_sender: mpsc::Sender<(u64, Result<Media, String>)>,
     resolved: mpsc::Receiver<(u64, Result<Media, String>)>,
@@ -518,6 +524,9 @@ impl Vortex {
             mpv: Err(String::new()),
             controls_until: Instant::now(),
             player_panel: player_ui::Panel::None,
+            player_locked: false,
+            player_remaining: false,
+            player_more: false,
             extractor: Arc::new(Extractor::default()),
             resolved_sender,
             resolved,
@@ -4122,6 +4131,7 @@ impl Vortex {
         }
         self.playback = None;
         self.player_panel = player_ui::Panel::None;
+        self.player_locked = false;
     }
 
     fn coming_soon_dialog(&mut self, ctx: &Context) {

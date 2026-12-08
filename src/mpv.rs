@@ -17,7 +17,6 @@ use std::{
 };
 
 const FORMAT_NONE: c_int = 0;
-const FORMAT_STRING: c_int = 1;
 const FORMAT_FLAG: c_int = 3;
 const FORMAT_INT64: c_int = 4;
 const FORMAT_DOUBLE: c_int = 5;
@@ -370,6 +369,8 @@ impl Mpv {
             for (name, value) in [
                 ("vo", "libmpv"),
                 ("hwdec", "auto-safe"),
+                // The texture is plain 8-bit RGBA; mpv's dither only adds a pixel pattern.
+                ("dither-depth", "no"),
                 ("config", "no"),
                 ("load-scripts", "no"),
                 ("ytdl", "no"),
@@ -543,10 +544,6 @@ impl Mpv {
         }
     }
 
-    pub fn set_paused(&mut self, paused: bool) {
-        self.set("pause", if paused { "yes" } else { "no" });
-    }
-
     pub fn seek_by(&mut self, seconds: f64) {
         let _ = self.command(&["seek", &format!("{seconds:.1}"), "relative+exact"]);
     }
@@ -582,10 +579,6 @@ impl Mpv {
             "sid",
             &id.map_or_else(|| "no".to_owned(), |id| id.to_string()),
         );
-    }
-
-    pub fn set_subtitle_delay(&mut self, seconds: f64) {
-        self.set("sub-delay", &format!("{seconds:.2}"));
     }
 
     pub fn fit(&self) -> Fit {
@@ -798,7 +791,7 @@ impl Mpv {
                     fbo: target.framebuffer.0.get() as c_int,
                     w: size[0],
                     h: size[1],
-                    internal_format: 0,
+                    internal_format: glow::RGBA8 as c_int,
                 };
                 let mut flip: c_int = 0;
                 let mut params = [
@@ -822,11 +815,11 @@ impl Mpv {
             }
         }
         if self.rendered_once && self.state.loaded {
-            // GL keeps the first row at the bottom, so the image is drawn flipped.
+            // With FLIP_Y off, mpv writes the top row first, which is how egui samples.
             ui.painter().image(
                 texture_id,
                 rect,
-                Rect::from_min_max(pos2(0.0, 1.0), pos2(1.0, 0.0)),
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                 Color32::WHITE,
             );
         }

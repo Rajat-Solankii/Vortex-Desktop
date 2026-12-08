@@ -46,14 +46,6 @@ pub fn server() -> Result<Arc<StreamServer>, String> {
     SERVER.get_or_init(start).clone()
 }
 
-/// `http://127.0.0.1:<port>`, once the server is running.
-pub fn origin() -> Option<String> {
-    SERVER
-        .get()
-        .and_then(|server| server.as_ref().ok())
-        .map(|server| format!("http://127.0.0.1:{}", server.port))
-}
-
 fn start() -> Result<Arc<StreamServer>, String> {
     let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
         .map_err(|error| format!("Could not start the Vortex player. {error}"))?;
@@ -559,88 +551,5 @@ mod tests {
             vtt,
             "WEBVTT\n\n1\n00:00:01.000 --> 00:00:02.500\nHello, world\n"
         );
-    }
-
-    #[test]
-    fn serves_player_page_and_rejects_foreign_hosts() {
-        let server = server().expect("stream server");
-        let media = Media {
-            url: "https://cdn.example/a.m3u8".to_owned(),
-            kind: StreamKind::Hls,
-            headers: Vec::new(),
-            subtitles: Vec::new(),
-            server: crate::extractor::Server::Rozgarlelo,
-            embed_url: "https://rozgarlelo.modiplay.xyz/embed/tmdb/movie?id=1".to_owned(),
-        };
-        let page = server.open(
-            &media,
-            &PlayerOptions {
-                title: "</script><b>".to_owned(),
-                resume: 12.0,
-                has_next: false,
-                autoplay_next: true,
-            },
-        );
-        let fetch = |host: &str| {
-            let url = Url::parse(&page).unwrap();
-            let mut stream = TcpStream::connect(("127.0.0.1", url.port().unwrap())).unwrap();
-            write!(
-                stream,
-                "GET {} HTTP/1.1\r\nHost: {host}\r\n\r\n",
-                url.path()
-            )
-            .unwrap();
-            let mut body = String::new();
-            stream.read_to_string(&mut body).unwrap();
-            body
-        };
-        let ok = fetch(&format!("127.0.0.1:{}", server.port));
-        assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
-        assert!(ok.contains("\"resume\":12.0"));
-        assert!(!ok.contains("</script><b>"));
-        assert!(fetch("evil.example").starts_with("HTTP/1.1 404"));
-    }
-
-    /// Manual end-to-end check: serves a player page for a local HLS stream and prints its URL.
-    /// Run with `VORTEX_E2E_MEDIA=<playlist url> cargo test e2e -- --ignored --nocapture`.
-    #[test]
-    #[ignore]
-    fn e2e_serve_local_stream() {
-        let Ok(media_url) = std::env::var("VORTEX_E2E_MEDIA") else {
-            return;
-        };
-        ALLOW_LOOPBACK_FOR_TESTS.store(true, Ordering::Relaxed);
-        let subtitle = std::env::var("VORTEX_E2E_SUBTITLE").ok();
-        let media = Media {
-            url: media_url,
-            kind: StreamKind::Hls,
-            headers: vec![("Referer".to_owned(), "https://cdn.test/".to_owned())],
-            subtitles: subtitle
-                .into_iter()
-                .map(|url| crate::extractor::Subtitle {
-                    url,
-                    language: "en".to_owned(),
-                    label: "English".to_owned(),
-                })
-                .collect(),
-            server: crate::extractor::Server::Rozgarlelo,
-            embed_url: "https://rozgarlelo.modiplay.xyz/embed/tmdb/movie?id=1".to_owned(),
-        };
-        let page = server().unwrap().open(
-            &media,
-            &PlayerOptions {
-                title: "End-to-end · S1 E1".to_owned(),
-                resume: 6.0,
-                has_next: true,
-                autoplay_next: true,
-            },
-        );
-        println!("PLAYER_URL={page}");
-        thread::sleep(Duration::from_secs(
-            std::env::var("VORTEX_E2E_SECONDS")
-                .ok()
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(90),
-        ));
     }
 }

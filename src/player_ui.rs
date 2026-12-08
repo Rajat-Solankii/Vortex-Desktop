@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! The full-window player, laid out like the Vortex app's: title at the top, rewind,
-//! play/pause and forward in the middle, the seek bar and action pills at the bottom, and
-//! side panels for subtitles, audio, speed, sources and episodes. Video comes from libmpv.
+//! The full-window player, laid out like the Vortex app's: lock and back at the top right,
+//! rewind, play/pause and forward in the middle, and at the bottom the title, the timeline and
+//! a row of round action buttons with the runtime pill. Side panels hold subtitles, audio,
+//! speed, sources and episodes. Video comes from libmpv.
 
 use super::*;
 use crate::mpv::{self, Fit};
@@ -39,32 +40,55 @@ struct Metrics {
     padding: f32,
     title: f32,
     info: f32,
+    meta: f32,
     gap: f32,
+    lift: f32,
     play: f32,
     side: f32,
     time: f32,
+    /// A window taller than wide gets the app's compact portrait controls.
+    compact: bool,
 }
 
 impl Metrics {
-    fn for_width(width: f32) -> Self {
-        let (padding, title, info, gap, play_icon, play_pad, side_icon, side_pad, time) =
-            if width >= 1440.0 {
-                (28.0, 28.0, 16.0, 112.0, 44.0, 18.0, 34.0, 14.0, 14.0)
-            } else if width >= 1024.0 {
-                (24.0, 24.0, 15.0, 88.0, 42.0, 16.0, 32.0, 13.0, 13.0)
-            } else if width >= 768.0 {
-                (20.0, 22.0, 14.0, 72.0, 38.0, 14.0, 30.0, 12.0, 12.0)
+    fn for_size(size: Vec2) -> Self {
+        let compact = size.y > size.x;
+        let (padding, title, info, meta, gap, lift, play_icon, play_pad, side_pad, time) =
+            if size.x >= 1440.0 {
+                (28.0, 28.0, 16.0, 14.0, 112.0, 24.0, 44.0, 18.0, 14.0, 14.0)
+            } else if size.x >= 1024.0 {
+                (24.0, 24.0, 15.0, 13.0, 88.0, 18.0, 42.0, 16.0, 13.0, 13.0)
+            } else if size.x >= 768.0 {
+                (20.0, 22.0, 14.0, 12.0, 72.0, 14.0, 38.0, 15.0, 12.0, 12.0)
             } else {
-                (16.0, 18.0, 13.0, 40.0, 30.0, 10.0, 26.0, 8.0, 12.0)
+                (20.0, 18.0, 14.0, 12.0, 56.0, 10.0, 34.0, 13.0, 10.0, 12.0)
             };
+        if compact {
+            return Self {
+                padding: 8.0,
+                title,
+                info,
+                meta,
+                gap: 38.0,
+                lift: 28.0,
+                play: 30.0 + 2.0 * (10.0 + 8.0),
+                side: 26.0 * 0.85 + 2.0 * (8.0 + 4.0),
+                time,
+                compact,
+            };
+        }
         Self {
             padding,
             title,
             info,
+            meta,
             gap,
+            lift,
             play: play_icon + 2.0 * (play_pad + 8.0),
-            side: side_icon * 0.85 + 2.0 * (side_pad + 4.0),
+            // The app sizes the side icons like the play icon.
+            side: play_icon * 0.85 + 2.0 * (side_pad + 4.0),
             time,
+            compact,
         }
     }
 }
@@ -89,6 +113,9 @@ struct Actions {
     fit: bool,
     volume: Option<f64>,
     mute: bool,
+    lock: Option<bool>,
+    remaining: bool,
+    more: bool,
 }
 
 pub fn missing_mpv(error: &str) -> String {
@@ -174,6 +201,9 @@ impl Vortex {
             self.controls_until = now + CONTROLS_TIMEOUT;
         }
         let mut actions = self.player_keys(ctx);
+        if self.player_locked {
+            actions = Actions::default();
+        }
         let state = self
             .mpv
             .as_ref()
@@ -201,7 +231,8 @@ impl Vortex {
             .frame(Frame::NONE.fill(Color32::BLACK))
             .show(ctx, |ui| {
                 let rect = ui.max_rect();
-                let metrics = Metrics::for_width(rect.width());
+                let metrics = Metrics::for_size(rect.size());
+                let locked = self.player_locked;
                 let surface = ui.interact(rect, Id::new("player surface"), Sense::click());
                 if let Ok(mpv) = &mut self.mpv {
                     mpv.paint(ui, rect);
@@ -210,7 +241,7 @@ impl Vortex {
                 }
                 if surface.double_clicked() {
                     actions.fullscreen = Some(!self.player_fullscreen);
-                } else if surface.clicked() {
+                } else if surface.clicked() && !locked {
                     if self.player_panel != Panel::None {
                         actions.panel = Some(Panel::None);
                     } else if show_controls {
@@ -222,42 +253,42 @@ impl Vortex {
                     return;
                 }
                 let painter = ui.painter();
+                let (top_scrim, bottom_scrim) = if metrics.compact {
+                    (76.0, 110.0)
+                } else {
+                    (160.0, 260.0)
+                };
                 // Scrims so white controls read on any picture, as the app does.
                 fade(
                     painter,
-                    Rect::from_min_size(rect.min, vec2(rect.width(), 170.0)),
+                    Rect::from_min_size(rect.min, vec2(rect.width(), top_scrim)),
                     [
-                        Color32::from_black_alpha(190),
-                        Color32::from_black_alpha(190),
+                        Color32::from_black_alpha(178),
+                        Color32::from_black_alpha(178),
                         Color32::TRANSPARENT,
                         Color32::TRANSPARENT,
                     ],
                 );
                 fade(
                     painter,
-                    Rect::from_min_max(pos2(rect.left(), rect.bottom() - 230.0), rect.max),
+                    Rect::from_min_max(pos2(rect.left(), rect.bottom() - bottom_scrim), rect.max),
                     [
                         Color32::TRANSPARENT,
                         Color32::TRANSPARENT,
-                        Color32::from_black_alpha(210),
-                        Color32::from_black_alpha(210),
+                        Color32::from_black_alpha(204),
+                        Color32::from_black_alpha(204),
                     ],
                 );
-                self.player_header(
-                    ui,
-                    rect,
-                    &metrics,
-                    &title,
-                    &subtitle,
-                    server,
-                    &state,
-                    &mut actions,
-                );
+                if locked {
+                    locked_overlay(ui, rect, &mut actions);
+                    return;
+                }
+                self.player_toolbar(ui, rect, &metrics, &state, &mut actions);
                 if let Some(error) = &error {
                     player_error(ui, rect, error, self.mpv.is_ok(), &mut actions);
                 } else {
                     center_controls(ui, rect, &metrics, &state, loading, &mut actions);
-                    if loading {
+                    if loading && !metrics.compact {
                         let message = if resolving {
                             "Finding the fastest ad-free stream…"
                         } else if state.loaded {
@@ -266,7 +297,7 @@ impl Vortex {
                             "Opening the stream…"
                         };
                         ui.painter().text(
-                            rect.center() + vec2(0.0, metrics.play / 2.0 + 30.0),
+                            rect.center() + vec2(0.0, metrics.play / 2.0 + 30.0 - metrics.lift),
                             Align2::CENTER_TOP,
                             message,
                             medium(14.0),
@@ -278,14 +309,31 @@ impl Vortex {
                     .playback
                     .as_ref()
                     .is_some_and(|playback| playback.title.kind() == Kind::Tv);
+                let release = match server {
+                    Some(server) if subtitle.is_empty() => server.label().to_owned(),
+                    Some(server) if has_episodes => server.label().to_owned(),
+                    Some(server) => format!("{subtitle}  ·  {}", server.label()),
+                    None => String::new(),
+                };
+                let episode_line = if has_episodes { subtitle.as_str() } else { "" };
                 bottom_controls(
                     ui,
                     rect,
                     &metrics,
                     &state,
-                    self.mpv.as_ref().map_or(Fit::Fit, mpv::Mpv::fit),
-                    has_episodes,
-                    next,
+                    Details {
+                        title: &title,
+                        episode: episode_line,
+                        release: &release,
+                    },
+                    Row {
+                        fit: self.mpv.as_ref().map_or(Fit::Fit, mpv::Mpv::fit),
+                        has_episodes,
+                        next,
+                        remaining: self.player_remaining,
+                        more: self.player_more,
+                        fullscreen: self.player_fullscreen,
+                    },
                     &mut actions,
                 );
                 if let Some(next) = next
@@ -456,6 +504,13 @@ impl Vortex {
     }
 
     fn apply_player_actions(&mut self, actions: Actions, ctx: &Context) {
+        if let Some(locked) = actions.lock {
+            self.player_locked = locked;
+            self.player_panel = Panel::None;
+            self.controls_until = Instant::now() + CONTROLS_TIMEOUT;
+        }
+        self.player_remaining ^= actions.remaining;
+        self.player_more ^= actions.more;
         if actions.close {
             self.set_player_fullscreen(ctx, false);
             self.stop_playback();
@@ -548,88 +603,62 @@ impl Vortex {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn player_header(
+    /// Volume, lock and back at the top right, like the app's `PlayerToolbar`.
+    fn player_toolbar(
         &self,
         ui: &mut Ui,
         rect: Rect,
         metrics: &Metrics,
-        title: &str,
-        subtitle: &str,
-        server: Option<Server>,
         state: &mpv::State,
         actions: &mut Actions,
     ) {
-        let top = rect.top() + metrics.padding;
-        let left = rect.left() + metrics.padding;
-        let back = Rect::from_min_size(pos2(left, top), Vec2::splat(44.0));
-        if round_button(
-            ui,
-            back,
-            "player back",
-            "Back (Esc)",
-            |painter, center, color| {
-                chevron(painter, center, 15.0, true, color);
-            },
-        ) {
+        let (button, top) = if metrics.compact {
+            (38.0, rect.top() + 2.0)
+        } else {
+            (48.0, rect.top() + metrics.padding / 2.0)
+        };
+        let right = rect.right() - if metrics.compact { 6.0 } else { metrics.padding };
+        let row = |index: f32| {
+            Rect::from_min_size(
+                pos2(right - button * (index + 1.0), top),
+                Vec2::splat(button),
+            )
+        };
+        let back = if metrics.compact {
+            Rect::from_min_size(pos2(rect.left() + 6.0, top), Vec2::splat(button))
+        } else {
+            Rect::from_center_size(row(0.0).center(), Vec2::splat(42.0))
+        };
+        if action_button(ui, back, "player back", "Close (Esc)", |painter, center, color| {
+            back_arrow(painter, center, 20.0, color);
+        }) {
             actions.close = true;
         }
-        let text_left = back.right() + 14.0;
-        let painter = ui.painter();
-        let title_galley = painter.layout(
-            title.to_owned(),
-            strong(metrics.title),
-            Color32::WHITE,
-            (rect.width() * 0.55).max(200.0),
-        );
-        let title_height = title_galley.size().y;
-        painter.galley(pos2(text_left, top), title_galley, Color32::WHITE);
-        let mut info = subtitle.to_owned();
-        if let Some(server) = server {
-            if !info.is_empty() {
-                info.push_str("  ·  ");
-            }
-            info.push_str(server.label());
+        let lock = if metrics.compact { row(0.0) } else { row(1.0) };
+        if action_button(ui, lock, "player lock", "Lock controls", |painter, center, color| {
+            lock_icon(painter, center, 18.0, color, false);
+        }) {
+            actions.lock = Some(true);
         }
-        painter.text(
-            pos2(text_left, top + title_height + 4.0),
-            Align2::LEFT_TOP,
-            info,
-            medium(metrics.info),
-            Color32::from_white_alpha(200),
-        );
-        // Volume and fullscreen at the top right.
-        let right = rect.right() - metrics.padding;
-        let full = Rect::from_min_size(pos2(right - 44.0, top), Vec2::splat(44.0));
-        let fullscreen = self.player_fullscreen;
-        if round_button(
-            ui,
-            full,
-            "player fullscreen",
-            if fullscreen {
-                "Exit fullscreen (F)"
-            } else {
-                "Fullscreen (F)"
-            },
-            |painter, center, color| fullscreen_icon(painter, center, 16.0, color, fullscreen),
-        ) {
-            actions.fullscreen = Some(!fullscreen);
-        }
-        let mute = Rect::from_min_size(pos2(full.left() - 54.0, top), Vec2::splat(44.0));
+        // Desktop has no volume keys on the device, so mute and a volume bar sit beside the lock.
+        let mute = Rect::from_min_size(pos2(lock.left() - button, top), Vec2::splat(button));
         let muted = state.muted || state.volume <= 0.0;
-        if round_button(
-            ui,
-            mute,
-            "player mute",
-            "Mute (M)",
-            |painter, center, color| {
-                speaker_icon(painter, center, 16.0, color, muted);
-            },
-        ) {
+        if action_button(ui, mute, "player mute", "Mute (M)", |painter, center, color| {
+            speaker_icon(painter, center, 18.0, color, muted);
+        }) {
             actions.mute = true;
         }
-        let slider = Rect::from_min_size(pos2(mute.left() - 112.0, top + 15.0), vec2(100.0, 14.0));
-        let response = ui.interact(slider, Id::new("player volume"), Sense::click_and_drag());
+        if metrics.compact {
+            return;
+        }
+        let slider = Rect::from_min_size(
+            pos2(mute.left() - 104.0, mute.center().y - 7.0),
+            vec2(96.0, 14.0),
+        );
+        let response = ui
+            .interact(slider, Id::new("player volume"), Sense::click_and_drag())
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text("Volume (↑ ↓)");
         if let Some(pointer) = response.interact_pointer_pos()
             && (response.dragged() || response.clicked())
         {
@@ -643,24 +672,22 @@ impl Vortex {
         };
         let track = Rect::from_center_size(slider.center(), vec2(slider.width(), 4.0));
         let painter = ui.painter();
-        painter.rect_filled(track, 2, Color32::from_white_alpha(70));
+        painter.rect_filled(track, 2, Color32::from_white_alpha(77));
         painter.rect_filled(
             Rect::from_min_max(
                 track.min,
                 pos2(track.left() + track.width() * fraction, track.bottom()),
             ),
             2,
-            Color32::WHITE,
+            ACCENT,
         );
-        painter.circle_filled(
-            pos2(track.left() + track.width() * fraction, track.center().y),
-            if response.hovered() || response.dragged() {
-                7.0
-            } else {
-                5.0
-            },
-            Color32::WHITE,
-        );
+        if response.hovered() || response.dragged() {
+            painter.circle_filled(
+                pos2(track.left() + track.width() * fraction, track.center().y),
+                6.0,
+                ACCENT,
+            );
+        }
     }
 
     fn player_side_panel(
@@ -817,7 +844,7 @@ fn center_controls(
     loading: bool,
     actions: &mut Actions,
 ) {
-    let center = rect.center();
+    let center = rect.center() - vec2(0.0, metrics.lift);
     let offset = metrics.play / 2.0 + metrics.gap + metrics.side / 2.0;
     let back = Rect::from_center_size(center - vec2(offset, 0.0), Vec2::splat(metrics.side));
     if side_button(ui, back, "player rewind", "Back 10 seconds (←)", true) {
@@ -843,33 +870,36 @@ fn center_controls(
             "Pause (Space)"
         });
     let painter = ui.painter();
-    painter.circle_filled(
-        center + vec2(0.0, 4.0),
-        metrics.play / 2.0 + 4.0,
-        Color32::from_black_alpha(60),
-    );
+    // The app's play button: the accent colour, with a soft shadow.
+    for (grow, alpha) in [(10.0, 14), (6.0, 24), (3.0, 40)] {
+        painter.circle_filled(
+            center + vec2(0.0, 4.0),
+            metrics.play / 2.0 + grow,
+            Color32::from_black_alpha(alpha),
+        );
+    }
     painter.circle_filled(
         center,
         metrics.play / 2.0,
         if response.hovered() {
-            Color32::from_gray(225)
+            ACCENT.gamma_multiply(0.88)
         } else {
-            TEXT
+            ACCENT
         },
     );
     let icon = metrics.play * 0.3;
     if loading {
-        spinner(painter, center, icon * 0.8, INK, ui.input(|i| i.time));
+        spinner(painter, center, icon * 0.8, ON_ACCENT, ui.input(|i| i.time));
         ui.ctx().request_repaint();
     } else if state.paused || state.ended {
-        play_icon(painter, center + vec2(icon * 0.12, 0.0), icon * 1.15, INK);
+        play_icon(painter, center + vec2(icon * 0.12, 0.0), icon * 1.15, ON_ACCENT);
     } else {
         let bar = vec2(icon * 0.28, icon * 1.1);
         for side in [-1.0, 1.0] {
             painter.rect_filled(
                 Rect::from_center_size(center + vec2(side * icon * 0.3, 0.0), bar),
                 2,
-                INK,
+                ON_ACCENT,
             );
         }
     }
@@ -878,31 +908,242 @@ fn center_controls(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The title block above the timeline.
+struct Details<'a> {
+    title: &'a str,
+    episode: &'a str,
+    release: &'a str,
+}
+
+/// What the action row offers.
+struct Row {
+    fit: Fit,
+    has_episodes: bool,
+    next: Option<(u32, u32)>,
+    remaining: bool,
+    more: bool,
+    fullscreen: bool,
+}
+
+/// "12:03 / 45:10", or "−33:07" when showing the time left, like the app's runtime pill.
+fn runtime(position: f64, duration: f64, remaining: bool) -> String {
+    if remaining {
+        format!("−{}", mpv::clock((duration - position).max(0.0)))
+    } else {
+        format!("{} / {}", mpv::clock(position), mpv::clock(duration.max(0.0)))
+    }
+}
+
+fn speed_label(speed: f64) -> String {
+    let text = format!("{speed:.2}");
+    format!("{}x", text.trim_end_matches('0').trim_end_matches('.'))
+}
+
+/// The bottom of the player, like the app's: title and episode, the timeline, then the action
+/// buttons with the runtime pill and fullscreen on the right.
 fn bottom_controls(
     ui: &mut Ui,
     rect: Rect,
     metrics: &Metrics,
     state: &mpv::State,
-    fit: Fit,
-    has_episodes: bool,
-    next: Option<(u32, u32)>,
+    details: Details<'_>,
+    row: Row,
     actions: &mut Actions,
 ) {
+    let compact = metrics.compact;
     let left = rect.left() + metrics.padding;
     let right = rect.right() - metrics.padding;
-    let pills_height = 40.0;
-    let pills_top = rect.bottom() - metrics.padding - pills_height;
-    let times_top = pills_top - 34.0;
-    let bar_y = times_top - 12.0;
-    // The seek bar.
-    let bar = Rect::from_min_max(pos2(left, bar_y - 12.0), pos2(right, bar_y + 12.0));
+    let button = if compact { 36.0 } else { 48.0 };
+    let row_top = rect.bottom() - if compact { 4.0 } else { metrics.padding * 0.6 } - button;
+    // The track sits a little above the action row, as in the app's Slider.
+    let track_y = if compact {
+        row_top - 11.0
+    } else {
+        row_top - 13.0
+    };
+    let position = timeline(ui, left, right, track_y, compact, state, actions);
+    let duration = state.duration.max(0.0);
+
+    // Text above the timeline.
+    let painter = ui.painter();
+    if compact {
+        let y = track_y - 13.0;
+        let text = runtime(position, duration, row.remaining);
+        let galley = painter.layout_no_wrap(text, medium(12.0), Color32::from_white_alpha(235));
+        let pill = Rect::from_min_size(
+            pos2(left + 4.0, y - galley.size().y - 4.0),
+            galley.size() + vec2(8.0, 4.0),
+        );
+        painter.galley(pill.min + vec2(4.0, 2.0), galley, Color32::WHITE);
+        if ui
+            .interact(pill, Id::new("player runtime compact"), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .clicked()
+        {
+            actions.remaining = true;
+        }
+        let label = format!("{} · {}", speed_label(state.speed), row.fit.label());
+        let galley = ui
+            .painter()
+            .layout_no_wrap(label, medium(11.0), Color32::from_white_alpha(210));
+        let chip = Rect::from_min_size(
+            pos2(right - 4.0 - galley.size().x - 14.0, y - galley.size().y - 4.0),
+            galley.size() + vec2(14.0, 4.0),
+        );
+        let response = ui
+            .interact(chip, Id::new("player speed chip"), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        let painter = ui.painter();
+        painter.rect_filled(chip, 6, Color32::from_black_alpha(90));
+        painter.galley(chip.min + vec2(7.0, 2.0), galley, Color32::WHITE);
+        if response.clicked() {
+            actions.panel = Some(Panel::Speed);
+        }
+    } else {
+        let width = right - left;
+        let mut y = track_y - 26.0;
+        let line = |text: &str, font: FontId, color: Color32, y: &mut f32| {
+            if text.is_empty() {
+                return;
+            }
+            let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+            job.wrap.max_width = width;
+            job.wrap.max_rows = 1;
+            job.wrap.break_anywhere = true;
+            let galley = ui.painter().layout_job(job);
+            *y -= galley.size().y;
+            ui.painter().galley(pos2(left + 2.0, *y), galley, color);
+        };
+        line(
+            details.release,
+            medium(metrics.meta),
+            Color32::from_white_alpha(173),
+            &mut y,
+        );
+        line(
+            details.episode,
+            medium(metrics.info),
+            Color32::from_white_alpha(230),
+            &mut y,
+        );
+        line(details.title, semibold(metrics.title), Color32::WHITE, &mut y);
+    }
+
+    // The action buttons.
+    let mut items: Vec<(&'static str, String)> = Vec::new();
+    if let Some((season, episode)) = row.next {
+        items.push(("next", format!("Next episode: S{season} E{episode} (N)")));
+    }
+    items.push(("subs", "Subtitles (C)".to_owned()));
+    items.push(("audio", "Audio".to_owned()));
+    items.push(("fit", row.fit.label().to_owned()));
+    items.push(("sources", "Sources".to_owned()));
+    if row.has_episodes {
+        items.push(("episodes", "Episodes".to_owned()));
+    }
+    items.push(("speed", format!("Speed {}", speed_label(state.speed))));
+    let overflow = !compact && items.len() > 5;
+    let shown = if overflow && !row.more { 5 } else { items.len() };
+    let mut x = left - if compact { 0.0 } else { 3.0 };
+    let glyph = if compact { 20.0 } else { 24.0 };
+    for (kind, hint) in items.iter().take(shown) {
+        let cell = Rect::from_min_size(pos2(x, row_top), Vec2::splat(button));
+        x += button;
+        let size = if *kind == "next" && !compact { 34.0 } else { glyph };
+        if action_button(ui, cell, kind, hint, |painter, center, color| {
+            action_icon(painter, kind, center, size * 0.86, color);
+        }) {
+            match *kind {
+                "next" => actions.next = true,
+                "subs" => actions.panel = Some(Panel::Subtitles),
+                "audio" => actions.panel = Some(Panel::Audio),
+                "fit" => actions.fit = true,
+                "sources" => actions.panel = Some(Panel::Sources),
+                "episodes" => actions.panel = Some(Panel::Episodes),
+                "speed" => actions.panel = Some(Panel::Speed),
+                _ => {}
+            }
+        }
+    }
+    if overflow {
+        let cell = Rect::from_min_size(pos2(x, row_top), Vec2::splat(button));
+        let more = row.more;
+        let hint = if more { "Fewer actions" } else { "More actions" };
+        if action_button(ui, cell, "player more", hint, |painter, center, color| {
+            chevron(painter, center, 14.0, more, color);
+        }) {
+            actions.more = true;
+        }
+    }
+
+    // Fullscreen, then the runtime pill, on the right.
+    let full = Rect::from_min_size(pos2(right - button, row_top), Vec2::splat(button));
+    let fullscreen = row.fullscreen;
+    let hint = if fullscreen {
+        "Exit full screen (F)"
+    } else {
+        "Full screen (F)"
+    };
+    if action_button(ui, full, "player fullscreen", hint, |painter, center, color| {
+        fullscreen_icon(painter, center, glyph * 0.62, color, fullscreen);
+    }) {
+        actions.fullscreen = Some(!fullscreen);
+    }
+    if compact {
+        return;
+    }
+    let text = runtime(position, duration, row.remaining);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text, semibold(metrics.time + 1.0), Color32::WHITE);
+    let pill_size = galley.size() + vec2(24.0, 12.0);
+    let pill = Rect::from_min_size(
+        pos2(
+            full.left() - 12.0 - pill_size.x,
+            row_top + (button - pill_size.y) / 2.0,
+        ),
+        pill_size,
+    );
+    let response = ui
+        .interact(pill, Id::new("player runtime"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(if row.remaining {
+            "Show elapsed time"
+        } else {
+            "Show remaining time"
+        });
+    let painter = ui.painter();
+    painter.rect_filled(
+        pill,
+        pill.height() / 2.0,
+        Color32::from_white_alpha(if response.hovered() { 40 } else { 26 }),
+    );
+    painter.galley(pill.min + vec2(12.0, 6.0), galley, Color32::WHITE);
+    if response.clicked() {
+        actions.remaining = true;
+    }
+}
+
+/// The app's timeline: a rounded track, buffered and played parts in the accent colour, and a
+/// ringed thumb that grows while it's held. Returns the position to show (the drag position
+/// while scrubbing).
+fn timeline(
+    ui: &mut Ui,
+    left: f32,
+    right: f32,
+    y: f32,
+    compact: bool,
+    state: &mpv::State,
+    actions: &mut Actions,
+) -> f64 {
+    let bar = Rect::from_min_max(pos2(left, y - 14.0), pos2(right, y + 14.0));
     let response = ui
         .interact(bar, Id::new("player seek"), Sense::click_and_drag())
         .on_hover_cursor(CursorIcon::PointingHand);
     let duration = state.duration.max(0.0);
     let hover_fraction = response
         .hover_pos()
+        .or_else(|| response.interact_pointer_pos())
         .map(|pos| ((pos.x - left) / (right - left)).clamp(0.0, 1.0));
     let drag_id = Id::new("player seek drag");
     if let Some(fraction) = hover_fraction.filter(|_| response.dragged() && duration > 0.0) {
@@ -919,148 +1160,85 @@ fn bottom_controls(
     let position = dragging
         .filter(|_| response.dragged())
         .map_or(state.position, |fraction| f64::from(fraction) * duration);
-    let played = if duration > 0.0 {
-        (position / duration).clamp(0.0, 1.0) as f32
-    } else {
-        0.0
+    let fraction_of = |value: f64| {
+        if duration > 0.0 {
+            (value / duration).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        }
     };
-    let buffered = if duration > 0.0 {
-        (state.buffered / duration).clamp(0.0, 1.0) as f32
-    } else {
-        0.0
+    let played = fraction_of(position);
+    let buffered = fraction_of(state.buffered).max(played);
+    let active = duration > 0.0 && (response.is_pointer_button_down_on() || response.dragged());
+    let thick = match (compact, active || response.hovered()) {
+        (true, true) => 7.0,
+        (true, false) => 4.0,
+        (false, true) => 10.0,
+        (false, false) => 6.0,
     };
-    let thick = if response.hovered() || response.dragged() {
-        6.0
-    } else {
-        4.0
-    };
-    let track = Rect::from_min_max(
-        pos2(left, bar_y - thick / 2.0),
-        pos2(right, bar_y + thick / 2.0),
-    );
     let at = |fraction: f32| left + (right - left) * fraction;
+    let track = Rect::from_min_max(pos2(left, y - thick / 2.0), pos2(right, y + thick / 2.0));
+    let radius = thick / 2.0;
     let painter = ui.painter();
-    painter.rect_filled(track, 3, Color32::from_white_alpha(60));
+    painter.rect_filled(track, radius, Color32::from_white_alpha(77));
     painter.rect_filled(
-        Rect::from_min_max(track.min, pos2(at(buffered.max(played)), track.bottom())),
-        3,
-        Color32::from_white_alpha(110),
+        Rect::from_min_max(track.min, pos2(at(buffered), track.bottom())),
+        radius,
+        ACCENT.gamma_multiply(0.35),
     );
     painter.rect_filled(
         Rect::from_min_max(track.min, pos2(at(played), track.bottom())),
-        3,
-        Color32::WHITE,
+        radius,
+        ACCENT,
     );
-    painter.circle_filled(pos2(at(played), bar_y), thick + 3.0, Color32::WHITE);
-    if let Some(fraction) = hover_fraction.filter(|_| duration > 0.0) {
-        let x = at(fraction);
+    if duration > 0.0 && !compact {
+        let center = pos2(at(played), y);
+        let thumb = thick * if active { 1.25 } else { 1.05 };
+        painter.circle_filled(center, thumb + 2.0, Color32::from_black_alpha(64));
+        painter.circle_filled(center, thumb, ACCENT);
+        painter.circle_filled(center, thumb * 0.42, Color32::WHITE);
+    }
+    if let Some(fraction) = hover_fraction.filter(|_| duration > 0.0 && response.hovered()) {
         let label = mpv::clock(f64::from(fraction) * duration);
         let galley = painter.layout_no_wrap(label, semibold(12.5), Color32::WHITE);
         let size = galley.size() + vec2(16.0, 8.0);
         let tip = Rect::from_center_size(
             pos2(
-                x.clamp(left + size.x / 2.0, right - size.x / 2.0),
-                bar_y - 26.0,
+                at(fraction).clamp(left + size.x / 2.0, right - size.x / 2.0),
+                y - 28.0,
             ),
             size,
         );
         painter.rect_filled(tip, 8, Color32::from_black_alpha(200));
         painter.galley(tip.min + vec2(8.0, 4.0), galley, Color32::WHITE);
     }
-    // Time pills, as the app shows them under the bar.
-    time_pill(
-        ui,
-        pos2(left, times_top),
-        &mpv::clock(position),
-        metrics.time,
-        false,
-    );
-    let remaining = if duration > 0.0 {
-        mpv::clock(duration)
-    } else {
-        "--:--".to_owned()
-    };
-    time_pill(ui, pos2(right, times_top), &remaining, metrics.time, true);
-    // The action pill row, centred.
-    let mut items: Vec<(&str, String)> = vec![
-        ("fit", fit.label().to_owned()),
-        (
-            "speed",
-            if (state.speed - 1.0).abs() < 0.01 {
-                "1×".to_owned()
-            } else {
-                format!("{}×", state.speed)
-            },
-        ),
-        ("subs", "Subs".to_owned()),
-        ("audio", "Audio".to_owned()),
-        ("sources", "Sources".to_owned()),
-    ];
-    if has_episodes {
-        items.push(("episodes", "Episodes".to_owned()));
-    }
-    if next.is_some() {
-        items.push(("next", "Next".to_owned()));
-    }
-    let font = semibold(13.0);
-    let widths: Vec<f32> = items
-        .iter()
-        .map(|(_, label)| {
-            ui.painter()
-                .layout_no_wrap(label.clone(), font.clone(), Color32::WHITE)
-                .size()
-                .x
-                + 52.0
-        })
-        .collect();
-    let total: f32 = widths.iter().sum::<f32>() + 8.0;
-    let row = Rect::from_center_size(
-        pos2(rect.center().x, pills_top + pills_height / 2.0),
-        vec2(
-            total.min(rect.width() - 2.0 * metrics.padding),
-            pills_height,
-        ),
-    );
+    position
+}
+
+/// The app's locked overlay: a big lock in the middle; clicking it unlocks.
+fn locked_overlay(ui: &mut Ui, rect: Rect, actions: &mut Actions) {
+    let center = rect.center() - vec2(0.0, 12.0);
+    let circle = Rect::from_center_size(center, Vec2::splat(78.0));
+    let response = ui
+        .interact(circle, Id::new("player unlock"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
     let painter = ui.painter();
-    painter.rect(
-        row,
-        20,
-        Color32::from_black_alpha(128),
-        Stroke::new(1.0_f32, Color32::from_white_alpha(50)),
-        StrokeKind::Inside,
+    painter.circle_filled(
+        center,
+        39.0,
+        Color32::from_white_alpha(if response.hovered() { 40 } else { 26 }),
     );
-    let mut x = row.left() + 4.0;
-    for ((kind, label), width) in items.iter().zip(widths) {
-        let item = Rect::from_min_size(pos2(x, row.top() + 3.0), vec2(width, pills_height - 6.0));
-        x += width;
-        let response = ui
-            .interact(item, Id::new(("player pill", *kind)), Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand);
-        let painter = ui.painter();
-        if response.hovered() {
-            painter.rect_filled(item, 17, Color32::from_white_alpha(28));
-        }
-        let icon_center = pos2(item.left() + 22.0, item.center().y);
-        pill_icon(painter, kind, icon_center, Color32::WHITE);
-        painter.text(
-            pos2(item.left() + 36.0, item.center().y),
-            Align2::LEFT_CENTER,
-            label,
-            font.clone(),
-            Color32::WHITE,
-        );
-        if response.clicked() {
-            match *kind {
-                "fit" => actions.fit = true,
-                "speed" => actions.panel = Some(Panel::Speed),
-                "subs" => actions.panel = Some(Panel::Subtitles),
-                "audio" => actions.panel = Some(Panel::Audio),
-                "sources" => actions.panel = Some(Panel::Sources),
-                "episodes" => actions.panel = Some(Panel::Episodes),
-                "next" => actions.next = true,
-                _ => {}
-            }
-        }
+    painter.circle_stroke(center, 39.0, Stroke::new(1.0_f32, Color32::from_white_alpha(40)));
+    lock_icon(painter, center, 30.0, Color32::WHITE, false);
+    painter.text(
+        pos2(center.x, circle.bottom() + 12.0),
+        Align2::CENTER_TOP,
+        "Click to unlock",
+        semibold(14.0),
+        Color32::WHITE,
+    );
+    if response.clicked() {
+        actions.lock = Some(false);
     }
 }
 
@@ -1213,21 +1391,8 @@ fn option_row(ui: &mut Ui, label: &str, detail: Option<&str>, selected: bool) ->
     response.clicked()
 }
 
-fn time_pill(ui: &Ui, anchor: Pos2, text: &str, size: f32, right: bool) {
-    let painter = ui.painter();
-    let galley = painter.layout_no_wrap(text.to_owned(), semibold(size), Color32::WHITE);
-    let pill = vec2(galley.size().x + 20.0, galley.size().y + 8.0);
-    let min = if right {
-        anchor - vec2(pill.x, 0.0)
-    } else {
-        anchor
-    };
-    let rect = Rect::from_min_size(min, pill);
-    painter.rect_filled(rect, pill.y / 2.0, Color32::from_black_alpha(110));
-    painter.galley(rect.min + vec2(10.0, 4.0), galley, Color32::WHITE);
-}
-
-fn round_button(
+/// The app's round player action: a faint white disc with a hairline ring, 3 px inside `rect`.
+fn action_button(
     ui: &mut Ui,
     rect: Rect,
     id: &str,
@@ -1235,14 +1400,20 @@ fn round_button(
     icon: impl FnOnce(&Painter, Pos2, Color32),
 ) -> bool {
     let response = ui
-        .interact(rect, Id::new(id), Sense::click())
+        .interact(rect, Id::new(("player action", id)), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(hint);
     let painter = ui.painter();
+    let radius = rect.width() / 2.0 - 3.0;
     painter.circle_filled(
         rect.center(),
-        rect.width() / 2.0,
-        Color32::from_black_alpha(if response.hovered() { 150 } else { 90 }),
+        radius,
+        Color32::from_white_alpha(if response.hovered() { 46 } else { 26 }),
+    );
+    painter.circle_stroke(
+        rect.center(),
+        radius,
+        Stroke::new(1.0_f32, Color32::from_white_alpha(20)),
     );
     icon(painter, rect.center(), Color32::WHITE);
     response.clicked()
@@ -1368,74 +1539,118 @@ fn speaker_icon(painter: &Painter, center: Pos2, size: f32, color: Color32, mute
     }
 }
 
-fn pill_icon(painter: &Painter, kind: &str, center: Pos2, color: Color32) {
-    let stroke = Stroke::new(1.6_f32, color);
+/// The action row's glyphs, drawn to fit a `size` square.
+fn action_icon(painter: &Painter, kind: &str, center: Pos2, size: f32, color: Color32) {
+    let k = size / 20.0;
+    let stroke = Stroke::new(1.7_f32, color);
+    let at = |x: f32, y: f32| center + vec2(x * k, y * k);
     match kind {
         "fit" => {
-            let rect = Rect::from_center_size(center, vec2(16.0, 11.0));
-            painter.rect_stroke(rect, 2, stroke, StrokeKind::Middle);
-            painter.line_segment(
-                [
-                    rect.left_top() + vec2(3.0, 3.0),
-                    rect.left_top() + vec2(3.0, 6.0),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    rect.right_bottom() - vec2(3.0, 3.0),
-                    rect.right_bottom() - vec2(3.0, 6.0),
-                ],
-                stroke,
-            );
+            // Aspect ratio: a frame with two corner marks.
+            let rect = Rect::from_min_max(at(-9.0, -6.5), at(9.0, 6.5));
+            painter.rect_stroke(rect, 2.0 * k, stroke, StrokeKind::Middle);
+            painter.line_segment([at(-5.5, -3.0), at(-5.5, 0.0)], stroke);
+            painter.line_segment([at(-5.5, -3.0), at(-2.5, -3.0)], stroke);
+            painter.line_segment([at(5.5, 3.0), at(5.5, 0.0)], stroke);
+            painter.line_segment([at(5.5, 3.0), at(2.5, 3.0)], stroke);
         }
         "speed" => {
-            let points: Vec<Pos2> = (0..=12)
+            let points: Vec<Pos2> = (0..=14)
                 .map(|step| {
-                    let angle = std::f32::consts::PI * (1.0 + step as f32 / 12.0);
-                    center + vec2(0.0, 3.0) + vec2(angle.cos(), angle.sin()) * 8.0
+                    let angle = std::f32::consts::PI * (0.85 + 1.3 * step as f32 / 14.0);
+                    at(0.0, 3.0) + vec2(angle.cos(), angle.sin()) * 9.0 * k
                 })
                 .collect();
             painter.add(egui::Shape::line(points, stroke));
-            painter.line_segment([center + vec2(0.0, 3.0), center + vec2(4.0, -3.0)], stroke);
+            painter.line_segment([at(0.0, 3.0), at(4.5, -3.5)], Stroke::new(2.0_f32, color));
+            painter.circle_filled(at(0.0, 3.0), 1.6 * k, color);
         }
         "subs" => {
-            let rect = Rect::from_center_size(center, vec2(17.0, 12.0));
-            painter.rect_stroke(rect, 2, stroke, StrokeKind::Middle);
-            painter.line_segment(
-                [
-                    pos2(rect.left() + 3.0, center.y + 1.5),
-                    pos2(rect.left() + 8.0, center.y + 1.5),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    pos2(rect.left() + 10.0, center.y + 1.5),
-                    pos2(rect.right() - 3.0, center.y + 1.5),
-                ],
-                stroke,
-            );
+            let rect = Rect::from_min_max(at(-9.0, -7.0), at(9.0, 7.0));
+            painter.rect_filled(rect, 2.5 * k, color);
+            let ink = Color32::from_black_alpha(200);
+            let line = Stroke::new(1.8_f32, ink);
+            painter.line_segment([at(-5.5, 1.0), at(-1.5, 1.0)], line);
+            painter.line_segment([at(0.5, 1.0), at(5.5, 1.0)], line);
+            painter.line_segment([at(-5.5, 4.0), at(2.0, 4.0)], line);
         }
-        "audio" => speaker_icon(painter, center, 14.0, color, false),
+        "audio" => {
+            // A filled waveform.
+            for (x, h) in [(-7.5, 4.0), (-3.75, 9.0), (0.0, 13.0), (3.75, 8.0), (7.5, 5.0)] {
+                painter.rect_filled(
+                    Rect::from_center_size(at(x, 0.0), vec2(2.4 * k, h * k)),
+                    1.2 * k,
+                    color,
+                );
+            }
+        }
         "sources" => {
-            for dy in [-4.0, 0.0, 4.0] {
-                painter.line_segment([center + vec2(-7.0, dy), center + vec2(7.0, dy)], stroke);
+            // Stacked layers.
+            for dy in [3.5_f32, 0.0, -3.5] {
+                painter.add(egui::Shape::convex_polygon(
+                    vec![at(0.0, dy - 4.0), at(9.0, dy), at(0.0, dy + 4.0), at(-9.0, dy)],
+                    if dy < 0.0 {
+                        color
+                    } else {
+                        Color32::TRANSPARENT
+                    },
+                    stroke,
+                ));
             }
         }
         "episodes" => {
-            for dy in [-4.0, 0.0, 4.0] {
-                painter.circle_filled(center + vec2(-6.0, dy), 1.3, color);
-                painter.line_segment([center + vec2(-3.0, dy), center + vec2(7.0, dy)], stroke);
+            for dy in [-5.0, 0.0, 5.0] {
+                painter.rect_filled(
+                    Rect::from_center_size(at(-6.5, dy), vec2(3.0 * k, 3.0 * k)),
+                    0.8 * k,
+                    color,
+                );
+                painter.line_segment([at(-3.0, dy), at(8.5, dy)], stroke);
             }
         }
         "next" => {
-            play_icon(painter, center - vec2(2.0, 0.0), 10.0, color);
-            painter.line_segment(
-                [center + vec2(5.0, -5.0), center + vec2(5.0, 5.0)],
-                Stroke::new(2.0_f32, color),
+            play_icon(painter, at(-1.5, 0.0), 13.0 * k, color);
+            painter.rect_filled(
+                Rect::from_center_size(at(7.0, 0.0), vec2(2.4 * k, 12.0 * k)),
+                1.0 * k,
+                color,
             );
         }
         _ => {}
     }
+}
+
+/// Material's ArrowBack: a shaft with an open arrow head.
+fn back_arrow(painter: &Painter, center: Pos2, size: f32, color: Color32) {
+    let h = size / 2.0;
+    let stroke = Stroke::new(2.2_f32, color);
+    painter.line_segment([center + vec2(-h * 0.8, 0.0), center + vec2(h * 0.8, 0.0)], stroke);
+    painter.line_segment(
+        [center + vec2(-h * 0.8, 0.0), center + vec2(-h * 0.05, -h * 0.75)],
+        stroke,
+    );
+    painter.line_segment(
+        [center + vec2(-h * 0.8, 0.0), center + vec2(-h * 0.05, h * 0.75)],
+        stroke,
+    );
+}
+
+/// A padlock; `open` lifts the shackle off one side.
+fn lock_icon(painter: &Painter, center: Pos2, size: f32, color: Color32, open: bool) {
+    let h = size / 2.0;
+    let body = Rect::from_min_max(
+        center + vec2(-h * 0.75, -h * 0.1),
+        center + vec2(h * 0.75, h * 0.9),
+    );
+    painter.rect_filled(body, h * 0.15, color);
+    let shackle_center = center + vec2(if open { h * 0.45 } else { 0.0 }, -h * 0.1);
+    let radius = h * 0.45;
+    let points: Vec<Pos2> = (0..=12)
+        .map(|step| {
+            let angle = std::f32::consts::PI * (1.0 + step as f32 / 12.0);
+            shackle_center + vec2(angle.cos() * radius, angle.sin() * radius * 1.25)
+        })
+        .collect();
+    painter.add(egui::Shape::line(points, Stroke::new(h * 0.18, color)));
+    painter.circle_filled(body.center(), h * 0.12, Color32::from_black_alpha(180));
 }

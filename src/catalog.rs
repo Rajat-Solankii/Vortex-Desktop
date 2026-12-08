@@ -198,10 +198,6 @@ impl Trailer {
         format!("https://i.ytimg.com/vi/{}/mqdefault.jpg", self.key)
     }
 
-    pub fn embed_url(&self) -> String {
-        format!("https://www.youtube.com/embed/{}?autoplay=1", self.key)
-    }
-
     pub fn watch_url(&self) -> String {
         format!("https://www.youtube.com/watch?v={}", self.key)
     }

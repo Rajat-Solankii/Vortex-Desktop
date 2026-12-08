@@ -158,6 +158,8 @@ pub struct Subtitle {
 #[derive(Clone, Debug)]
 pub struct Media {
     pub url: String,
+    /// mpv detects the format itself; kept so the resolver's guess can be tested.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub kind: StreamKind,
     pub headers: Vec<(String, String)>,
     pub subtitles: Vec<Subtitle>,
