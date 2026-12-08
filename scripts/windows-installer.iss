@@ -33,6 +33,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\assets\vortex.ico
 UninstallDisplayIcon={app}\vortex-desktop.exe
 UninstallDisplayName=Vortex
 
