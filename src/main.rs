@@ -1412,7 +1412,7 @@ fn action_button(
     let painter = ui.painter();
     let fill = match (primary, hovered) {
         (true, false) => TEXT,
-        (true, true) => Color32::from_rgb(228, 228, 232),
+        (true, true) => Color32::from_gray(228),
         (false, false) => Color32::from_white_alpha(24),
         (false, true) => Color32::from_white_alpha(40),
     };
@@ -1984,7 +1984,7 @@ impl Vortex {
             ui,
             title.overview.as_deref().unwrap_or_default(),
             FontId::proportional(if compact { 15.0 } else { 17.0 }),
-            Color32::from_rgb(190, 192, 200),
+            SOFT_TEXT,
             column,
             3,
         );
@@ -2402,7 +2402,7 @@ impl Vortex {
                     ui.label(
                         RichText::new("That isn't a pengu.uk link")
                             .size(12.5)
-                            .color(Color32::from_rgb(0xF2, 0x6D, 0x6D)),
+                            .color(DANGER),
                     );
                 }
             }
@@ -3410,7 +3410,7 @@ impl Vortex {
         let (fill, ink) = if !enabled {
             (Color32::from_white_alpha(30), TEXT)
         } else if hovered {
-            (Color32::from_rgb(222, 222, 226), INK)
+            (Color32::from_gray(222), INK)
         } else {
             (TEXT, INK)
         };
@@ -3883,7 +3883,7 @@ fn trailer_card(ui: &mut Ui, art: &mut Artwork, network: &Network, trailer: &Tra
             if active {
                 Color32::WHITE
             } else {
-                Color32::from_rgb(236, 236, 240)
+                Color32::from_gray(236)
             },
         );
         play_icon(painter, button.center() + vec2(1.0, 0.0), 16.0, INK);
@@ -4230,7 +4230,7 @@ fn history_card(
                 close.center(),
                 15.0,
                 if close_response.hovered() {
-                    Color32::from_rgb(220, 38, 38)
+                    DANGER
                 } else {
                     Color32::from_black_alpha(190)
                 },

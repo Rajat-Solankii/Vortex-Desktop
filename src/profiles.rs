@@ -1084,11 +1084,7 @@ fn edit_screen(ui: &mut Ui, draft: &mut Draft, store: &ProfileStore) -> Option<A
             }
             if let Some(error) = &draft.error {
                 ui.add_space(10.0);
-                ui.label(
-                    RichText::new(error)
-                        .size(13.5)
-                        .color(Color32::from_rgb(248, 113, 113)),
-                );
+                ui.label(RichText::new(error).size(13.5).color(DANGER));
             }
             ui.add_space(22.0);
             if draft.confirm_delete {
@@ -1137,9 +1133,7 @@ fn edit_screen(ui: &mut Ui, draft: &mut Draft, store: &ProfileStore) -> Option<A
                             if ui
                                 .add(
                                     Button::new(
-                                        RichText::new("Delete")
-                                            .font(medium(14.0))
-                                            .color(Color32::from_rgb(248, 113, 113)),
+                                        RichText::new("Delete").font(medium(14.0)).color(DANGER),
                                     )
                                     .frame(false),
                                 )
@@ -1254,14 +1248,10 @@ fn unlock_screen(ui: &mut Ui, unlock: &mut Unlock, store: &ProfileStore) -> Opti
                 left.as_secs() + 1
             ))
             .size(13.5)
-            .color(Color32::from_rgb(248, 113, 113)),
+            .color(DANGER),
         );
     } else if let Some(error) = &unlock.error {
-        ui.label(
-            RichText::new(error)
-                .size(13.5)
-                .color(Color32::from_rgb(248, 113, 113)),
-        );
+        ui.label(RichText::new(error).size(13.5).color(DANGER));
     }
     ui.add_space(20.0);
     ui.horizontal(|ui| {

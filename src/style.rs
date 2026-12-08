@@ -1,32 +1,34 @@
-//! The Vortex website's look: a near-black page, glass bars, white primary buttons and
-//! Plus Jakarta Sans.
+//! The Vortex app's look (its White theme): a near-black page, raised #1A1A1A surfaces,
+//! #222222 cards, white primary buttons and accents.
 
 use eframe::egui::{self, *};
 
-/// The page (`#0f0f14`).
-pub const BACKGROUND: Color32 = Color32::from_rgb(15, 15, 20);
-/// Raised surfaces such as header cards (`#16161d`).
-pub const PANEL: Color32 = Color32::from_rgb(22, 22, 29);
-/// Posters and tiles before their artwork arrives.
-pub const CARD: Color32 = Color32::from_rgb(26, 26, 34);
-/// Hovered surfaces (`#1e1e28`).
-pub const HOVER: Color32 = Color32::from_rgb(30, 30, 40);
-/// Hairlines: white at 10% over the page.
-pub const BORDER: Color32 = Color32::from_rgb(39, 39, 44);
-/// Body text (`#f4f4f6`).
-pub const TEXT: Color32 = Color32::from_rgb(244, 244, 246);
-/// Secondary text (`#9ca3af`).
-pub const MUTED: Color32 = Color32::from_rgb(156, 163, 175);
-/// Metadata text (`#d1d5db`).
-pub const SOFT_TEXT: Color32 = Color32::from_rgb(209, 213, 219);
+/// The page (`#0D0D0D`), the app's background.
+pub const BACKGROUND: Color32 = Color32::from_rgb(0x0D, 0x0D, 0x0D);
+/// Raised surfaces such as sheets and cards (`#1A1A1A`).
+pub const PANEL: Color32 = Color32::from_rgb(0x1A, 0x1A, 0x1A);
+/// Posters and tiles before their artwork arrives (`#222222`).
+pub const CARD: Color32 = Color32::from_rgb(0x22, 0x22, 0x22);
+/// Hovered surfaces (`#2A2A2A`).
+pub const HOVER: Color32 = Color32::from_rgb(0x2A, 0x2A, 0x2A);
+/// Hairlines, the app's outline colour (`#252A2A`).
+pub const BORDER: Color32 = Color32::from_rgb(0x25, 0x2A, 0x2A);
+/// Body text (`#F5F7F8`).
+pub const TEXT: Color32 = Color32::from_rgb(0xF5, 0xF7, 0xF8);
+/// Muted text (`#969CA3`).
+pub const MUTED: Color32 = Color32::from_rgb(0x96, 0x9C, 0xA3);
+/// Secondary text (`#B8BEC5`).
+pub const SOFT_TEXT: Color32 = Color32::from_rgb(0xB8, 0xBE, 0xC5);
+/// Errors and destructive actions, the app's error colour (`#E36A8A`).
+pub const DANGER: Color32 = Color32::from_rgb(0xE3, 0x6A, 0x8A);
 /// IMDb yellow, which the app uses for ratings.
 pub const RATING: Color32 = Color32::from_rgb(0xF5, 0xC5, 0x18);
 /// The app's accent (its White theme): the play button and the timeline.
 pub const ACCENT: Color32 = Color32::from_rgb(0xF5, 0xF5, 0xF5);
 /// Text and icons on the accent.
 pub const ON_ACCENT: Color32 = Color32::from_rgb(0x11, 0x11, 0x11);
-/// Text on white buttons.
-pub const INK: Color32 = Color32::from_rgb(15, 15, 20);
+/// Text on white buttons (`#111111`).
+pub const INK: Color32 = Color32::from_rgb(0x11, 0x11, 0x11);
 /// Secondary buttons: white at 10%.
 pub const SECONDARY: Color32 = Color32::from_rgba_premultiplied(26, 26, 26, 26);
 pub const SECONDARY_HOVER: Color32 = Color32::from_rgba_premultiplied(41, 41, 41, 41);
@@ -123,7 +125,7 @@ pub fn setup(ctx: &Context) {
     style.visuals.override_text_color = None;
     style.visuals.weak_text_color = Some(MUTED);
     style.visuals.hyperlink_color = TEXT;
-    style.visuals.selection.bg_fill = Color32::from_rgb(64, 64, 74);
+    style.visuals.selection.bg_fill = Color32::from_rgb(0x40, 0x40, 0x40);
     style.visuals.selection.stroke = Stroke::new(1.0_f32, TEXT);
     for widget in [
         &mut style.visuals.widgets.noninteractive,
@@ -143,9 +145,9 @@ pub fn setup(ctx: &Context) {
     style.visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, Color32::from_white_alpha(140));
     style.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
     style.visuals.widgets.inactive.weak_bg_fill = SECONDARY;
-    style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(55, 55, 62);
+    style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(0x37, 0x37, 0x37);
     style.visuals.widgets.hovered.weak_bg_fill = SECONDARY_HOVER;
-    style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(80, 80, 88);
+    style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(0x50, 0x50, 0x50);
     style.visuals.widgets.active.weak_bg_fill = Color32::from_white_alpha(56);
     style.visuals.widgets.active.bg_fill = TEXT;
     style.visuals.widgets.open.weak_bg_fill = SECONDARY_HOVER;
