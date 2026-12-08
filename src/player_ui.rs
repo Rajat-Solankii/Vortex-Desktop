@@ -524,6 +524,12 @@ impl Vortex {
             if state.position > 0.0 {
                 playback.resume = state.position;
             }
+            if media.server == Server::Downloaded {
+                // A download that won't play: stream it instead.
+                playback.failed.push(Server::Downloaded);
+                self.find_stream(ctx);
+                return;
+            }
             if let Some(alternate) = self.extractor.alternate(&media.embed_url, &media.url) {
                 self.open_direct(alternate, ctx);
             } else {

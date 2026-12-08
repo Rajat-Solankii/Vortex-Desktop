@@ -44,6 +44,8 @@ pub enum Server {
     Vidrock,
     /// PenguPlay, the optional addon source; never raced, only tried after the servers.
     Pengu,
+    /// A download on this computer, played offline.
+    Downloaded,
 }
 
 impl Server {
@@ -68,6 +70,7 @@ impl Server {
             Self::Vidcore => "Server 6",
             Self::Vidrock => "Server 7",
             Self::Pengu => "PenguPlay",
+            Self::Downloaded => "Downloaded",
         }
     }
 
@@ -81,12 +84,13 @@ impl Server {
             Self::Vidcore => "Server 6",
             Self::Vidrock => "Server 7",
             Self::Pengu => "PenguPlay",
+            Self::Downloaded => "Downloaded",
         }
     }
 
     /// Plain HTTP never returns the stream for this server (bot challenge or JS-only player).
     fn tries_http(self) -> bool {
-        !matches!(self, Self::Ythd | Self::Pengu)
+        !matches!(self, Self::Ythd | Self::Pengu | Self::Downloaded)
     }
 
     /// Expected resolve time before this session has measured the server.
@@ -100,6 +104,7 @@ impl Server {
             Self::Vidrock => 2_100.0,
             Self::Ythd => 4_500.0,
             Self::Pengu => 9_000.0,
+            Self::Downloaded => 0.0,
         }
     }
 
@@ -132,6 +137,7 @@ impl Server {
             (Self::Vidrock, true) => format!("https://vidrock.net/embed/tv/{id}/{s}/{e}"),
             (Self::Vidrock, false) => format!("https://vidrock.net/embed/movie/{id}"),
             (Self::Pengu, _) => crate::pengu::WEBSITE_URL.to_owned(),
+            (Self::Downloaded, _) => String::new(),
         }
     }
 }

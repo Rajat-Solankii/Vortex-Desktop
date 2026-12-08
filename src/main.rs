@@ -3,6 +3,7 @@
 mod avatars;
 mod calendar;
 mod catalog;
+mod downloads;
 mod extractor;
 mod home;
 mod library;
@@ -105,6 +106,7 @@ enum Page {
     Browse(Kind, u32),
     Library,
     Calendar,
+    Downloads,
     Settings,
     Search,
     Providers,
@@ -340,6 +342,8 @@ struct Vortex {
     /// The Library page's tab: the watchlist or the watch history.
     /// The avatar gallery's loaded searches.
     avatar_gallery: avatars::Gallery,
+    /// Saved streams for watching offline.
+    downloads: downloads::Manager,
     /// The episode calendar's place and loaded days.
     calendar: calendar::State,
     /// The Library page's Saved/History choice and grid filters.
@@ -557,6 +561,7 @@ impl Vortex {
             library_filters: library::Filters::default(),
             calendar: calendar::State::default(),
             avatar_gallery: avatars::Gallery::default(),
+            downloads: downloads::Manager::load(),
             focus_search: false,
             home: home_rows()
                 .into_iter()
@@ -922,6 +927,7 @@ impl Vortex {
 
     fn receive(&mut self, ctx: &Context) {
         self.receive_calendar();
+        self.downloads.tick(&self.extractor, ctx);
         while let Ok(reply) = self.network.replies.try_recv() {
             match reply {
                 Reply::Providers(token, result) => {
@@ -1670,6 +1676,12 @@ impl eframe::App for Vortex {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.save_profiles(storage);
         eframe::set_value(storage, PREFERENCES, &self.preferences);
+        self.downloads.save();
+    }
+
+    fn on_exit(&mut self, _gl: Option<&glow::Context>) {
+        // Downloads stop here and carry on from their last segment next time.
+        self.downloads.shutdown();
     }
 
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
@@ -1700,6 +1712,7 @@ impl eframe::App for Vortex {
             self.debug_library();
             self.debug_calendar();
             self.debug_profiles();
+            self.debug_downloads(ctx);
         }
         if self.profile_gate(ctx) {
             return;
@@ -1757,6 +1770,7 @@ impl eframe::App for Vortex {
                                         Page::Genres => self.genres(ui),
                                         Page::Library => self.library_page(ui),
                                         Page::Calendar => self.calendar_page(ui),
+                                        Page::Downloads => self.downloads_page(ui),
                                         Page::Providers => self.providers_page(ui),
                                         _ => self.catalog_screen(ui),
                                     }
@@ -2106,6 +2120,7 @@ struct HeroActions {
     play: bool,
     save: bool,
     expand: bool,
+    download: bool,
 }
 
 impl Vortex {
@@ -2165,10 +2180,13 @@ impl Vortex {
                 .map_or((first_season, 1), |entry| (entry.season, entry.episode));
             self.start_playback(&title, season, episode, ui.ctx());
         }
+        if actions.download {
+            self.download_action(&title, 1, 1, None, None);
+        }
 
         let width = ui.available_width();
         let inset = gutter(width);
-        let mut episodes = (None, None);
+        let mut episodes = EpisodeActions::default();
         let mut extras = ExtraActions::default();
         let mut retry_details = false;
         let mut recommended = None;
@@ -2204,6 +2222,13 @@ impl Vortex {
                         .iter()
                         .find(|entry| entry.title.key() == title.key())
                         .map(|entry| ((entry.season, entry.episode), entry.fraction()));
+                    let states: HashMap<(u32, u32), downloads::State> = self
+                        .downloads
+                        .items
+                        .iter()
+                        .filter(|item| item.title.key() == title.key())
+                        .map(|item| ((item.season, item.episode), downloads::State::of(item)))
+                        .collect();
                     episodes = episodes_section(
                         ui,
                         detail,
@@ -2211,6 +2236,7 @@ impl Vortex {
                         &self.network,
                         active,
                         progress,
+                        &states,
                     );
                     ui.add_space(40.0);
                 }
@@ -2252,9 +2278,11 @@ impl Vortex {
             self.show_title(next);
         } else if retry_details {
             self.show_title(title);
-        } else if let Some(season) = episodes.1 {
+        } else if let Some(season) = episodes.choose {
             self.select_season(season);
-        } else if let Some((season, episode)) = episodes.0 {
+        } else if let Some((season, episode, name, still)) = episodes.download {
+            self.download_action(&title, season, episode, Some(name), still);
+        } else if let Some((season, episode)) = episodes.play {
             self.start_playback(&title, season, episode, ui.ctx());
         }
     }
@@ -2483,17 +2511,21 @@ impl Vortex {
             0.24,
             emath::easing::cubic_out,
         );
-        let secondary: [(&str, &str); 2] = [
-            (
-                "library",
-                if saved {
-                    "Remove from library"
-                } else {
-                    "Add to library"
-                },
-            ),
-            ("share", "Copy link"),
-        ];
+        // Movies download from here; episodes from their cards.
+        let download = (title.kind() == Kind::Movie && !title.upcoming())
+            .then(|| self.downloads.state(title, 1, 1));
+        let mut secondary: Vec<(&str, &str)> = vec![(
+            "library",
+            if saved {
+                "Remove from library"
+            } else {
+                "Add to library"
+            },
+        )];
+        if let Some(state) = &download {
+            secondary.push(("download", downloads::action_hint(state.as_ref())));
+        }
+        secondary.push(("share", "Copy link"));
         let secondary_width = secondary.len() as f32 * (button + gap) * progress;
         let play = Rect::from_min_size(
             row.min,
@@ -2564,11 +2596,20 @@ impl Vortex {
                 match kind {
                     "library" if saved => check_icon(&painter, slot.center(), 18.0, ink),
                     "library" => plus_icon(&painter, slot.center(), 18.0, ink),
+                    "download" => downloads::state_glyph(
+                        &painter,
+                        slot.center(),
+                        18.0,
+                        download.as_ref().and_then(Option::as_ref),
+                        ink,
+                        ui.input(|input| input.time),
+                    ),
                     _ => share_icon(&painter, slot.center(), 18.0, ink),
                 }
                 if response.clicked() {
                     match kind {
                         "library" => actions.save = true,
+                        "download" => actions.download = true,
                         _ => {
                             let kind = if title.kind() == Kind::Tv {
                                 "tv"
@@ -2762,10 +2803,12 @@ fn episodes_section(
     network: &Network,
     active: Option<(u32, u32)>,
     progress: Option<((u32, u32), f32)>,
-) -> (Option<(u32, u32)>, Option<u32>) {
+    downloads: &HashMap<(u32, u32), downloads::State>,
+) -> EpisodeActions {
     let title = detail.title();
     let mut play = None;
     let mut choose = None;
+    let mut download = None;
     // Like the app, list specials only when a show has nothing else.
     let mut seasons: Vec<_> = title
         .seasons
@@ -2780,7 +2823,7 @@ fn episodes_section(
             .collect();
     }
     if seasons.is_empty() {
-        return (None, None);
+        return EpisodeActions::default();
     }
     let rail_id = ui.make_persistent_id(("episodes", detail.season));
     let offset = ui
@@ -2848,7 +2891,7 @@ fn episodes_section(
                             let watched = progress
                                 .filter(|(at, _)| *at == key)
                                 .map(|(_, fraction)| fraction);
-                            if episode_card(
+                            match episode_card(
                                 ui,
                                 art,
                                 network,
@@ -2857,8 +2900,18 @@ fn episodes_section(
                                 size,
                                 active == Some(key),
                                 watched,
+                                downloads.get(&key),
                             ) {
-                                play = Some(key);
+                                CardClick::Play => play = Some(key),
+                                CardClick::Download => {
+                                    download = Some((
+                                        season,
+                                        episode.episode_number,
+                                        episode.name.clone(),
+                                        episode.still(),
+                                    ));
+                                }
+                                CardClick::None => {}
                             }
                         }
                     });
@@ -2878,7 +2931,26 @@ fn episodes_section(
             status(ui, "No episodes are available.", false);
         }
     }
-    (play, choose)
+    EpisodeActions {
+        play,
+        choose,
+        download,
+    }
+}
+
+/// What the episode row asked for: an episode to play, a season to show, or an episode to
+/// download (season, number, name and still).
+#[derive(Default)]
+struct EpisodeActions {
+    play: Option<(u32, u32)>,
+    choose: Option<u32>,
+    download: Option<(u32, u32, String, Option<String>)>,
+}
+
+enum CardClick {
+    None,
+    Play,
+    Download,
 }
 
 #[derive(Default)]
@@ -3241,8 +3313,17 @@ fn episode_card(
     size: Vec2,
     active: bool,
     watched: Option<f32>,
-) -> bool {
+    download: Option<&downloads::State>,
+) -> CardClick {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    // The download button, at the top left: shown on hover, or always once downloading.
+    let button = Rect::from_center_size(rect.left_top() + vec2(30.0, 30.0), Vec2::splat(34.0));
+    let button_response =
+        (download.is_some() || response.hovered() || ui.rect_contains_pointer(button)).then(|| {
+            ui.interact(button, response.id.with("download"), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(downloads::action_hint(download))
+        });
     response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, active, &episode.name));
     if ui.is_rect_visible(rect) {
         let hovered = response.hovered() || response.has_focus();
@@ -3389,13 +3470,67 @@ fn episode_card(
             );
         }
     }
-    response
+    if let Some(button_response) = &button_response {
+        let painter = ui.painter();
+        painter.circle_filled(
+            button.center(),
+            17.0,
+            Color32::from_black_alpha(if button_response.hovered() { 200 } else { 150 }),
+        );
+        downloads::state_glyph(
+            painter,
+            button.center(),
+            16.0,
+            download,
+            Color32::WHITE,
+            ui.input(|input| input.time),
+        );
+        if download.is_some_and(downloads::State::is_running) {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
+    }
+    if button_response.is_some_and(|response| response.clicked()) {
+        return CardClick::Download;
+    }
+    if response
         .on_hover_text(&episode.name)
         .on_hover_cursor(CursorIcon::PointingHand)
         .clicked()
+    {
+        CardClick::Play
+    } else {
+        CardClick::None
+    }
 }
 
 impl Vortex {
+    /// The download button's click: start, pause or resume the download, or open Downloads
+    /// once it's done.
+    fn download_action(
+        &mut self,
+        title: &Title,
+        season: u32,
+        episode: u32,
+        name: Option<String>,
+        still: Option<String>,
+    ) {
+        let existing = self
+            .downloads
+            .get(title, season, episode)
+            .map(|item| (item.id.clone(), item.status.clone()));
+        match existing {
+            None => {
+                let still = still.or_else(|| title.backdrop());
+                self.downloads.add(title, season, episode, name, still);
+            }
+            Some((_, downloads::Status::Done)) => self.navigate(Page::Downloads),
+            Some((id, downloads::Status::Paused | downloads::Status::Failed(_))) => {
+                self.downloads.resume(&id);
+            }
+            Some((id, _)) => self.downloads.pause(&id),
+        }
+    }
+
     fn start_playback(&mut self, title: &Title, season: u32, episode: u32, ctx: &Context) {
         if let Some(premiere) = premiere_notice(title) {
             self.coming_soon = Some(premiere);
@@ -3435,9 +3570,49 @@ impl Vortex {
             failed: Vec::new(),
             pengu: None,
         });
+        // A finished download plays from this computer, no connection needed.
+        if self.play_download(title, season, episode, ctx) {
+            return;
+        }
         self.find_stream(ctx);
         self.load_pengu(ctx);
         ctx.request_repaint();
+    }
+
+    /// Plays the finished download of this movie or episode, if there is one.
+    fn play_download(&mut self, title: &Title, season: u32, episode: u32, ctx: &Context) -> bool {
+        let Some((item, path)) = self.downloads.playable(title, season, episode) else {
+            return false;
+        };
+        let folder = self.downloads.folder(item);
+        let subtitles: Vec<(String, String, String)> = item
+            .local_subtitles
+            .iter()
+            .map(|(file, label, language)| {
+                (
+                    folder.join(file).to_string_lossy().into_owned(),
+                    label.clone(),
+                    language.clone(),
+                )
+            })
+            .collect();
+        let location = path.to_string_lossy().into_owned();
+        let (Some(playback), Ok(mpv)) = (&mut self.playback, &mut self.mpv) else {
+            return false;
+        };
+        mpv.load(&location, playback.resume, subtitles);
+        playback.source = Source::Playing(Media {
+            kind: extractor::infer_kind(&location).unwrap_or(extractor::StreamKind::Hls),
+            url: location,
+            headers: Vec::new(),
+            subtitles: Vec::new(),
+            server: Server::Downloaded,
+            embed_url: String::new(),
+        });
+        playback.error = None;
+        self.controls_until = Instant::now() + Duration::from_secs(3);
+        ctx.request_repaint();
+        true
     }
 
     /// Fetches PenguPlay's streams for the Sources panel, when PenguPlay is added and on.

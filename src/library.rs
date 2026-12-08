@@ -93,6 +93,7 @@ struct LibraryActions {
     sort: Option<Sort>,
     clear_history: bool,
     calendar: bool,
+    downloads: bool,
 }
 
 impl Vortex {
@@ -106,6 +107,23 @@ impl Vortex {
             ui.set_width(ui.available_width());
             ui.label(RichText::new("Library").font(display(34.0)).color(TEXT));
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                let downloading = self.downloads.items.iter().any(downloads::Item::active);
+                let time = ui.input(|input| input.time);
+                if icon_button(ui, "Downloads", |painter, center, color| {
+                    // The app's icon flows while something downloads.
+                    let color = if downloading {
+                        let wave = ((time * 3.0).sin() * 0.5 + 0.5) as f32;
+                        Color32::from_white_alpha((150.0 + 105.0 * wave) as u8)
+                    } else {
+                        color
+                    };
+                    downloads::download_icon(painter, center, 20.0, color);
+                }) {
+                    actions.downloads = true;
+                }
+                if downloading {
+                    ui.ctx().request_repaint_after(Duration::from_millis(80));
+                }
                 if icon_button(ui, "Episode calendar", |painter, center, color| {
                     calendar_icon(painter, center, color);
                 }) {
@@ -165,6 +183,10 @@ impl Vortex {
 
         if actions.calendar {
             self.navigate(Page::Calendar);
+            return;
+        }
+        if actions.downloads {
+            self.navigate(Page::Downloads);
             return;
         }
         if let Some(filters) = actions.filters {
