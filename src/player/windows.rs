@@ -73,8 +73,12 @@ fn start_runtime(ctx: egui::Context) -> windows_core::Result<()> {
         .unwrap_or_default();
     let options = CoreWebView2EnvironmentOptions::default();
     unsafe {
-        options
-            .set_additional_browser_arguments("--disable-features=msWebOOUI,msPdfOOUI".to_owned());
+        // wry's own autoplay switch is not applied to an environment created here, so the
+        // ad-free player and trailers would otherwise start muted.
+        options.set_additional_browser_arguments(
+            "--disable-features=msWebOOUI,msPdfOOUI --autoplay-policy=no-user-gesture-required"
+                .to_owned(),
+        );
         CreateCoreWebView2EnvironmentWithOptions(
             PCWSTR::null(),
             &data,

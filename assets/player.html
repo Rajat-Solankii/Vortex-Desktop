@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Vortex Player</title>
+<style>
+  :root { --cyan: #00b0ff; --violet: #7c4dff; --lavender: #c1a9ff; --text: #fff; --muted: #9ca3af; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #000; color: var(--text);
+    font: 14px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif; overflow: hidden; user-select: none; }
+  video { position: absolute; inset: 0; width: 100%; height: 100%; background: #000; object-fit: contain; }
+  #captions { position: absolute; left: 4%; right: 4%; bottom: 7%; text-align: center; pointer-events: none;
+    transition: bottom .22s ease; }
+  body:not(.idle) #captions { bottom: 118px; }
+  #captions span { display: inline; background: rgba(0,0,0,.66); padding: 2px 10px; border-radius: 4px;
+    font-size: clamp(16px, 3.4vh, 36px); line-height: 1.45; white-space: pre-line;
+    -webkit-box-decoration-break: clone; box-decoration-break: clone; text-shadow: 0 1px 2px #000; }
+  .hidden { display: none !important; }
+  #ui { position: absolute; inset: 0; transition: opacity .22s ease; }
+  body.idle #ui { opacity: 0; cursor: none; }
+  body.idle { cursor: none; }
+  #top { position: absolute; top: 0; left: 0; right: 0; padding: 14px 18px 40px;
+    background: linear-gradient(rgba(0,0,0,.72), transparent); display: flex; align-items: center; gap: 10px; }
+  #title { font-weight: 700; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
+  .badge { font-size: 11px; font-weight: 700; color: var(--lavender); border: 1px solid rgba(193,169,255,.45);
+    border-radius: 999px; padding: 3px 9px; white-space: nowrap; }
+  #bottom { position: absolute; left: 0; right: 0; bottom: 0; padding: 36px 16px 12px;
+    background: linear-gradient(transparent, rgba(0,0,0,.82)); }
+  #seek { position: relative; height: 18px; cursor: pointer; display: flex; align-items: center; }
+  #track { position: relative; width: 100%; height: 4px; border-radius: 4px; background: rgba(255,255,255,.22); transition: height .12s; }
+  #seek:hover #track { height: 6px; }
+  #buffered, #played { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; }
+  #buffered { background: rgba(255,255,255,.38); }
+  #played { background: var(--cyan); }
+  #knob { position: absolute; top: 50%; width: 13px; height: 13px; margin: -6.5px 0 0 -6.5px; border-radius: 50%;
+    background: #fff; box-shadow: 0 0 0 4px rgba(0,176,255,.35); }
+  #hover-time { position: absolute; bottom: 20px; transform: translateX(-50%); background: rgba(10,10,12,.92);
+    padding: 3px 7px; border-radius: 5px; font-size: 12px; pointer-events: none; }
+  #controls { display: flex; align-items: center; gap: 4px; margin-top: 4px; }
+  button { background: none; border: 0; color: var(--text); cursor: pointer; height: 38px; min-width: 38px;
+    border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; padding: 0 8px; font: inherit; }
+  button:hover, button:focus-visible { background: rgba(255,255,255,.12); outline: none; }
+  button svg { width: 22px; height: 22px; fill: currentColor; }
+  #time { color: #e5e7eb; font-variant-numeric: tabular-nums; margin: 0 8px; font-size: 13px; white-space: nowrap; }
+  #volume { width: 84px; accent-color: var(--cyan); }
+  .spacer { flex: 1; }
+  #menu { position: absolute; z-index: 3; right: 16px; bottom: 74px; min-width: 230px; max-height: 60vh; overflow: auto;
+    background: rgba(10,10,12,.96); border: 1px solid #24242a; border-radius: 12px; padding: 6px; }
+  #menu h4 { margin: 8px 10px 4px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  #menu button { width: 100%; justify-content: space-between; height: 34px; font-size: 13px; }
+  #menu button.on { color: var(--cyan); }
+  #menu button.on::after { content: "✓"; }
+  #center { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); text-align: center; pointer-events: none; }
+  .spinner { width: 54px; height: 54px; border-radius: 50%; border: 4px solid rgba(255,255,255,.18);
+    border-top-color: var(--cyan); animation: spin .8s linear infinite; margin: 0 auto 12px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #status { color: #e5e7eb; font-size: 14px; text-shadow: 0 1px 3px #000; }
+  #upnext { position: absolute; z-index: 3; right: 22px; bottom: 96px; background: rgba(10,10,12,.95); border: 1px solid #24242a;
+    border-radius: 12px; padding: 14px 16px; width: 270px; }
+  #upnext p { margin: 0 0 10px; }
+  #upnext .row { display: flex; gap: 8px; }
+  #upnext .primary { background: var(--cyan); color: #000; font-weight: 700; flex: 1; }
+  #upnext .ghost { border: 1px solid #3a3a44; flex: 1; }
+  #toast { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: rgba(0,0,0,.6);
+    padding: 10px 16px; border-radius: 10px; font-weight: 700; font-size: 18px; pointer-events: none; transition: opacity .3s; opacity: 0; }
+</style>
+</head>
+<body>
+<video id="video" playsinline preload="auto"></video>
+<div id="captions" aria-live="polite"></div>
+<div id="center"><div class="spinner" id="spinner"></div><div id="status">Loading stream…</div></div>
+<div id="toast"></div>
+<div id="ui">
+  <div id="top"><div id="title"></div><span class="badge">Ad-free · Vortex Direct</span></div>
+  <div id="upnext" class="hidden">
+    <p>Next episode in <b id="countdown">8</b>s</p>
+    <div class="row"><button class="primary" id="next-now">Play now</button><button class="ghost" id="next-cancel">Cancel</button></div>
+  </div>
+  <div id="menu" class="hidden"></div>
+  <div id="bottom">
+    <div id="seek"><div id="track"><div id="buffered"></div><div id="played"></div><div id="knob"></div></div><div id="hover-time" class="hidden"></div></div>
+    <div id="controls">
+      <button id="play" title="Play (Space)"></button>
+      <button id="back10" title="Back 10 seconds (←)"><svg viewBox="0 0 24 24"><path d="M12 5V1L7 6l5 5V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z"/><text x="12" y="16" font-size="6.5" text-anchor="middle" font-family="sans-serif">10</text></svg></button>
+      <button id="fwd10" title="Forward 10 seconds (→)"><svg viewBox="0 0 24 24"><path d="M12 5V1l5 5-5 5V7a6 6 0 1 0 6 6h2a8 8 0 1 1-8-8z"/><text x="12" y="16" font-size="6.5" text-anchor="middle" font-family="sans-serif">10</text></svg></button>
+      <button id="mute" title="Mute (M)"></button>
+      <input id="volume" type="range" min="0" max="1" step="0.05" value="1" aria-label="Volume">
+      <span id="time">0:00 / 0:00</span>
+      <span class="spacer"></span>
+      <button id="next" class="hidden" title="Next episode (N)"><svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zm10-12v12h2V6h-2z"/></svg></button>
+      <button id="settings" title="Quality, audio and subtitles"><svg viewBox="0 0 24 24"><path d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1c.5.4 1.1.7 1.7 1l.4 2.6h4l.4-2.6c.6-.3 1.2-.6 1.7-1l2.5 1 2-3.5L19.4 13zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg></button>
+      <button id="fullscreen" title="Fullscreen (F)"><svg viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg></button>
+    </div>
+  </div>
+</div>
+<script>
+const CONFIG = /*VORTEX_CONFIG*/null;
+const $ = (id) => document.getElementById(id);
+const video = $("video");
+const post = (message) => { try { window.ipc.postMessage(JSON.stringify(message)); } catch (_) {} };
+const ICONS = {
+  play: '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>',
+  volume: '<svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></svg>',
+  muted: '<svg viewBox="0 0 24 24"><path d="M16.5 12A4.5 4.5 0 0 0 14 8v2.2l2.5 2.5V12zM19 12c0 .9-.2 1.8-.5 2.6l1.5 1.5A8.9 8.9 0 0 0 14 3.2v2.1A7 7 0 0 1 19 12zM4.3 3L3 4.3 7.7 9H3v6h4l5 5v-6.7l4.3 4.3c-.7.5-1.4.9-2.3 1.2v2.1a9 9 0 0 0 3.7-1.8l2 2 1.3-1.3L4.3 3zM12 4L9.9 6.1 12 8.2V4z"/></svg>'
+};
+const format = (s) => {
+  if (!isFinite(s) || s < 0) s = 0;
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, sec = Math.floor(s % 60);
+  return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(sec).padStart(2, "0");
+};
+let hls = null, failed = false, recoveries = 0, lastReport = 0, upNextTimer = null;
+$("title").textContent = CONFIG.title || "";
+if (CONFIG.hasNext) $("next").classList.remove("hidden");
+
+function setStatus(text, spinning) {
+  $("center").classList.toggle("hidden", !text);
+  $("status").textContent = text || "";
+  $("spinner").classList.toggle("hidden", !spinning);
+}
+// `retry` tells Vortex whether another mirror or server could help.
+function fail(message, retry = true) {
+  if (failed) return;
+  failed = true;
+  setStatus(message, false);
+  post({ t: "error", message, retry, position: video.currentTime || 0 });
+}
+function report(force) {
+  const now = Date.now();
+  if (!force && now - lastReport < 4000) return;
+  lastReport = now;
+  if (video.currentTime > 0) post({ t: "progress", position: video.currentTime, duration: video.duration || 0 });
+}
+
+// Subtitles found next to the stream.
+for (const sub of CONFIG.subtitles || []) {
+  const track = document.createElement("track");
+  track.kind = "subtitles"; track.label = sub.label; track.srclang = sub.lang || "und"; track.src = sub.src;
+  video.appendChild(track);
+}
+
+function start() {
+  const resume = CONFIG.resume > 5 ? CONFIG.resume : 0;
+  if (CONFIG.kind === "hls" && window.Hls && Hls.isSupported()) {
+    hls = new Hls({
+      enableWorker: true,
+      lowLatencyMode: false,
+      subtitleDisplay: false,
+      startPosition: resume > 0 ? resume : -1,
+      maxBufferLength: 45,
+      maxMaxBufferLength: 180,
+      backBufferLength: 60,
+      maxBufferHole: 0.5,
+      startFragPrefetch: true,
+      capLevelToPlayerSize: true,
+      abrEwmaDefaultEstimate: 5000000,
+      fragLoadPolicy: { default: { maxTimeToFirstByteMs: 12000, maxLoadTimeMs: 90000,
+        timeoutRetry: { maxNumRetry: 4, retryDelayMs: 0, maxRetryDelayMs: 0 },
+        errorRetry: { maxNumRetry: 6, retryDelayMs: 600, maxRetryDelayMs: 6000 } } },
+      manifestLoadPolicy: { default: { maxTimeToFirstByteMs: 12000, maxLoadTimeMs: 20000,
+        timeoutRetry: { maxNumRetry: 2, retryDelayMs: 0, maxRetryDelayMs: 0 },
+        errorRetry: { maxNumRetry: 2, retryDelayMs: 800, maxRetryDelayMs: 4000 } } }
+    });
+    hls.on(Hls.Events.ERROR, (_, data) => {
+      if (!data.fatal) return;
+      if (data.type === Hls.ErrorTypes.MEDIA_ERROR && recoveries < 2) { recoveries++; hls.recoverMediaError(); return; }
+      if (data.type === Hls.ErrorTypes.NETWORK_ERROR && recoveries < 2 && video.currentTime > 0) { recoveries++; hls.startLoad(); return; }
+      fail("This stream stopped working.");
+    });
+    hls.on(Hls.Events.MANIFEST_PARSED, () => { play(); });
+    hls.on(Hls.Events.FRAG_BUFFERED, () => { recoveries = 0; });
+    hls.loadSource(CONFIG.src);
+    hls.attachMedia(video);
+  } else if (CONFIG.kind === "hls" && video.canPlayType("application/vnd.apple.mpegurl")) {
+    video.src = CONFIG.src;
+    if (resume) video.addEventListener("loadedmetadata", () => { video.currentTime = resume; }, { once: true });
+    play();
+  } else if (CONFIG.kind === "file") {
+    video.src = CONFIG.src;
+    if (resume) video.addEventListener("loadedmetadata", () => { video.currentTime = resume; }, { once: true });
+    play();
+  } else if (window.MediaSource && CONFIG.kind === "hls") {
+    // Media Source works but no video decoder is installed.
+    fail(/Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent)
+      ? "Video codecs are missing. Install gstreamer1.0-libav and gstreamer1.0-plugins-bad (or your distribution's GStreamer codecs), then try again."
+      : "This system cannot decode this video.", false);
+  } else {
+    fail("This stream format is not supported.", false);
+  }
+}
+function play() {
+  const attempt = video.play();
+  if (attempt && attempt.catch) attempt.catch(() => { video.muted = true; video.play().catch(() => {}); syncVolume(); });
+}
+
+// Controls
+const togglePlay = () => { if (video.paused || video.ended) play(); else video.pause(); };
+const seekBy = (delta) => { if (isFinite(video.duration)) video.currentTime = Math.max(0, Math.min(video.duration - 0.5, video.currentTime + delta)); toast((delta > 0 ? "+" : "−") + Math.abs(delta) + "s"); };
+function syncPlay() { $("play").innerHTML = video.paused ? ICONS.play : ICONS.pause; }
+function syncVolume() { $("mute").innerHTML = video.muted || video.volume === 0 ? ICONS.muted : ICONS.volume; $("volume").value = video.muted ? 0 : video.volume; }
+function syncTime() {
+  const d = video.duration, t = video.currentTime;
+  $("time").textContent = format(t) + " / " + format(d);
+  const pct = isFinite(d) && d > 0 ? (t / d) * 100 : 0;
+  $("played").style.width = pct + "%";
+  $("knob").style.left = pct + "%";
+  let buffered = 0;
+  for (let i = 0; i < video.buffered.length; i++) if (video.buffered.start(i) <= t + 0.5) buffered = Math.max(buffered, video.buffered.end(i));
+  $("buffered").style.width = (isFinite(d) && d > 0 ? (buffered / d) * 100 : 0) + "%";
+}
+let toastTimer = null;
+function toast(text) { const el = $("toast"); el.textContent = text; el.style.opacity = 1; clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.style.opacity = 0; }, 650); }
+
+$("play").onclick = togglePlay;
+$("back10").onclick = () => seekBy(-10);
+$("fwd10").onclick = () => seekBy(10);
+$("mute").onclick = () => { video.muted = !video.muted; if (!video.muted && video.volume === 0) video.volume = 1; syncVolume(); };
+$("volume").oninput = (e) => { video.volume = +e.target.value; video.muted = video.volume === 0; syncVolume(); };
+$("fullscreen").onclick = () => post({ t: "fullscreen" });
+$("next").onclick = () => { report(true); post({ t: "next" }); };
+video.addEventListener("click", togglePlay);
+video.addEventListener("dblclick", () => post({ t: "fullscreen" }));
+
+const seekBar = $("seek");
+const seekRatio = (e) => { const r = $("track").getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); };
+let dragging = false;
+seekBar.addEventListener("pointerdown", (e) => { dragging = true; seekBar.setPointerCapture(e.pointerId); if (isFinite(video.duration)) video.currentTime = seekRatio(e) * video.duration; });
+seekBar.addEventListener("pointermove", (e) => {
+  const tip = $("hover-time");
+  if (isFinite(video.duration)) { tip.classList.remove("hidden"); tip.textContent = format(seekRatio(e) * video.duration); tip.style.left = (seekRatio(e) * 100) + "%"; }
+  if (dragging && isFinite(video.duration)) video.currentTime = seekRatio(e) * video.duration;
+});
+seekBar.addEventListener("pointerup", () => { dragging = false; });
+seekBar.addEventListener("pointerleave", () => $("hover-time").classList.add("hidden"));
+
+// Settings menu: quality, audio and subtitles.
+function menuItem(label, on, action) {
+  const b = document.createElement("button"); b.textContent = label; if (on) b.className = "on";
+  b.onclick = (e) => { e.stopPropagation(); action(); $("menu").classList.add("hidden"); wake(); };
+  return b;
+}
+function buildMenu() {
+  const menu = $("menu"); menu.innerHTML = "";
+  const head = (text) => { const h = document.createElement("h4"); h.textContent = text; menu.appendChild(h); };
+  if (hls && hls.levels.length > 1) {
+    head("Quality");
+    menu.appendChild(menuItem("Auto" + (hls.autoLevelEnabled && hls.levels[hls.currentLevel] ? " (" + hls.levels[hls.currentLevel].height + "p)" : ""), hls.autoLevelEnabled, () => { hls.currentLevel = -1; }));
+    hls.levels.map((l, i) => [l, i]).sort((a, b) => (b[0].height || 0) - (a[0].height || 0)).forEach(([l, i]) => {
+      menu.appendChild(menuItem((l.height ? l.height + "p" : Math.round(l.bitrate / 1000) + " kbps"), !hls.autoLevelEnabled && hls.currentLevel === i, () => { hls.currentLevel = i; }));
+    });
+  }
+  if (hls && hls.audioTracks.length > 1) {
+    head("Audio");
+    hls.audioTracks.forEach((t, i) => menu.appendChild(menuItem(t.name || t.lang || "Track " + (i + 1), hls.audioTrack === i, () => { hls.audioTrack = i; })));
+  }
+  const tracks = Array.from(video.textTracks).filter((t) => t.kind === "subtitles" || t.kind === "captions");
+  head("Subtitles");
+  menu.appendChild(menuItem("Off", !activeTrack, () => selectTrack(null)));
+  tracks.forEach((t, i) => menu.appendChild(menuItem(t.label || t.language || "Subtitles " + (i + 1), activeTrack === t, () => selectTrack(t))));
+}
+$("settings").onclick = (e) => { e.stopPropagation(); const menu = $("menu"); if (menu.classList.contains("hidden")) { buildMenu(); menu.classList.remove("hidden"); } else menu.classList.add("hidden"); };
+document.addEventListener("click", (e) => { if (!$("menu").contains(e.target)) $("menu").classList.add("hidden"); });
+
+// Auto-hide controls while playing.
+// Subtitles are drawn in #captions rather than natively, so they look the same on every
+// platform and move above the control bar while it shows.
+let activeTrack = null;
+function renderCaptions() {
+  const box = $("captions"); box.textContent = "";
+  if (!activeTrack || !activeTrack.activeCues) return;
+  for (const cue of activeTrack.activeCues) {
+    const line = document.createElement("span");
+    if (cue.getCueAsHTML) line.appendChild(cue.getCueAsHTML()); else line.textContent = cue.text;
+    box.appendChild(line); box.appendChild(document.createElement("br"));
+  }
+}
+function selectTrack(track) {
+  for (const t of video.textTracks) {
+    if (t !== track && t.mode !== "disabled") t.mode = "disabled";
+  }
+  activeTrack = track;
+  if (track) track.mode = "hidden";
+  if (hls) {
+    const index = track ? hls.subtitleTracks.findIndex((s) => s.name === track.label && (s.lang || "") === (track.language || "")) : -1;
+    if (index >= 0 || !track) hls.subtitleTrack = index;
+  }
+  renderCaptions();
+}
+function watchTrack(track) { track.addEventListener("cuechange", () => { if (track === activeTrack) renderCaptions(); }); }
+for (const track of video.textTracks) watchTrack(track);
+video.textTracks.addEventListener("addtrack", (e) => watchTrack(e.track));
+let idleTimer = null;
+function wake() {
+  document.body.classList.remove("idle"); clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => { if (!video.paused && $("menu").classList.contains("hidden")) document.body.classList.add("idle"); }, 2600);
+}
+document.addEventListener("mousemove", wake);
+document.addEventListener("pointerdown", wake);
+
+document.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT" && e.key !== "Escape") return;
+  wake();
+  switch (e.key) {
+    case " ": case "k": case "K": e.preventDefault(); togglePlay(); break;
+    case "ArrowLeft": case "j": case "J": e.preventDefault(); seekBy(-10); break;
+    case "ArrowRight": case "l": case "L": e.preventDefault(); seekBy(10); break;
+    case "ArrowUp": e.preventDefault(); video.muted = false; video.volume = Math.min(1, video.volume + 0.05); syncVolume(); toast(Math.round(video.volume * 100) + "%"); break;
+    case "ArrowDown": e.preventDefault(); video.volume = Math.max(0, video.volume - 0.05); syncVolume(); toast(Math.round(video.volume * 100) + "%"); break;
+    case "m": case "M": $("mute").click(); break;
+    case "f": case "F": post({ t: "fullscreen" }); break;
+    case "n": case "N": if (CONFIG.hasNext) $("next").click(); break;
+    case "Escape": post({ t: "escape" }); break;
+    default: if (/^[0-9]$/.test(e.key) && isFinite(video.duration)) video.currentTime = video.duration * (+e.key / 10);
+  }
+});
+
+// Playback state
+video.addEventListener("play", () => { syncPlay(); wake(); });
+video.addEventListener("pause", () => { syncPlay(); report(true); document.body.classList.remove("idle"); });
+video.addEventListener("waiting", () => { if (!failed) setStatus("Buffering…", true); });
+video.addEventListener("playing", () => { if (!failed) setStatus("", false); post({ t: "playing" }); });
+video.addEventListener("canplay", () => { if (!failed && !video.paused) setStatus("", false); });
+video.addEventListener("timeupdate", () => { syncTime(); report(false); });
+video.addEventListener("progress", syncTime);
+video.addEventListener("durationchange", syncTime);
+video.addEventListener("volumechange", syncVolume);
+video.addEventListener("error", () => { if (!hls) fail("This stream could not be played."); });
+video.addEventListener("ended", () => {
+  report(true);
+  post({ t: "ended" });
+  if (!CONFIG.hasNext || !CONFIG.autoNext) return;
+  let left = 8;
+  $("countdown").textContent = left;
+  $("upnext").classList.remove("hidden");
+  document.body.classList.remove("idle");
+  upNextTimer = setInterval(() => { left--; $("countdown").textContent = left; if (left <= 0) { clearInterval(upNextTimer); post({ t: "next" }); } }, 1000);
+});
+$("next-now").onclick = () => { clearInterval(upNextTimer); post({ t: "next" }); };
+$("next-cancel").onclick = () => { clearInterval(upNextTimer); $("upnext").classList.add("hidden"); };
+window.addEventListener("pagehide", () => report(true));
+
+syncPlay(); syncVolume();
+const script = document.createElement("script");
+script.src = CONFIG.hls;
+script.onload = start;
+script.onerror = start;
+document.head.appendChild(script);
+</script>
+</body>
+</html>

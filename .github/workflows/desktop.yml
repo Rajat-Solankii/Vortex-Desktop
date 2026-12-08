@@ -41,7 +41,9 @@ jobs:
       - name: Test, build, and package
         shell: bash
         env:
-          VORTEX_CATALOG_API_URL: ${{ github.event.repository.private && secrets.VORTEX_CATALOG_API_URL || 'https://example.invalid/api/tmdb' }}
+          # Private repositories use their secrets (either one is enough); public builds get a placeholder.
+          VORTEX_CATALOG_API_URL: ${{ github.event.repository.private && secrets.VORTEX_CATALOG_API_URL || (!github.event.repository.private && 'https://example.invalid/api/tmdb') || '' }}
+          VORTEX_API_HOST: ${{ github.event.repository.private && secrets.VORTEX_API_HOST || '' }}
         run: bash scripts/build-desktop.sh
       - name: Check Linux GUI startup
         if: runner.os == 'Linux'

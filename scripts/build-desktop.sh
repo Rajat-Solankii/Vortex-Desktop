@@ -5,9 +5,11 @@ set -euo pipefail
 project_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd -- "$project_root"
 
-case "${VORTEX_CATALOG_API_URL:-}" in
-    https://?*) ;;
-    *) printf 'Set VORTEX_CATALOG_API_URL to the HTTPS catalog endpoint before building.\n' >&2; exit 1 ;;
+# The catalog is the same /api/tmdb backend the Vortex app uses: give either the full endpoint
+# or the app's VORTEX_API_HOST.
+case "${VORTEX_CATALOG_API_URL:-}:${VORTEX_API_HOST:-}" in
+    https://?*:*|*:https://?*) ;;
+    *) printf 'Set VORTEX_CATALOG_API_URL (HTTPS catalog endpoint) or VORTEX_API_HOST (HTTPS Vortex API host) before building.\n' >&2; exit 1 ;;
 esac
 
 case "$(uname -s):$(uname -m)" in
@@ -26,7 +28,7 @@ cargo test --locked --release --target-dir "$target_dir"
 cargo build --locked --release --target-dir "$target_dir"
 
 mkdir -p -- "$stage" "$output_dir"
-cp -- LICENSE README.md assets/geist-OFL.txt "$stage/"
+cp -- LICENSE README.md assets/geist-OFL.txt assets/hls.js-LICENSE.txt "$stage/"
 
 case "$artifact" in
     vortex-windows-x64)
@@ -59,6 +61,10 @@ case "$artifact" in
   <key>CFBundleVersion</key><string>${version%%-*}</string>
   <key>CFBundleIconFile</key><string>Vortex.icns</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsLocalNetworking</key><true/>
+  </dict>
 </dict>
 </plist>
 PLIST
@@ -75,6 +81,6 @@ PLIST
 esac
 
 archive=$output_dir/$artifact.tar.gz
-COPYFILE_DISABLE=1 tar -czf "$archive" -C "$stage" "$payload" LICENSE README.md geist-OFL.txt
+COPYFILE_DISABLE=1 tar -czf "$archive" -C "$stage" "$payload" LICENSE README.md geist-OFL.txt hls.js-LICENSE.txt
 tar -tzf "$archive"
 printf '\nCreated %s\n' "$archive"

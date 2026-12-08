@@ -401,9 +401,8 @@ fn request<T: DeserializeOwned>(
     client: &Result<Client, String>,
     query: Query,
 ) -> Result<T, String> {
-    let endpoint = option_env!("VORTEX_CATALOG_API_URL")
-        .filter(|url| url.starts_with("https://"))
-        .ok_or_else(|| "This build has no configured catalog API.".to_owned())?;
+    let endpoint =
+        catalog_endpoint().ok_or_else(|| "This build has no configured catalog API.".to_owned())?;
     client
         .as_ref()
         .map_err(Clone::clone)?
@@ -550,28 +549,54 @@ fn related_titles(
     )
 }
 
-pub fn server_urls(title: &Title, season: u32, episode: u32) -> [String; 7] {
-    let id = title.id;
-    let kind = title.kind().path();
-    if title.kind() == Kind::Tv {
-        [
-            format!("https://nxsha.space/embed/tv/{id}/{season}/{episode}"),
-            format!("https://rozgarlelo.modiplay.xyz/embed/tmdb/tv?id={id}&s={season}&e={episode}"),
-            format!("https://primesrc.me/embed/tv?tmdb={id}&season={season}&episode={episode}"),
-            format!("https://ythd.org/embed/{id}/{season}-{episode}"),
-            format!("https://vixsrc.to/embed/tv/{id}/{season}/{episode}"),
-            format!("https://vidcore.io/embed/tv/{id}/{season}/{episode}"),
-            format!("https://vidrock.net/embed/tv/{id}/{season}/{episode}"),
-        ]
-    } else {
-        [
-            format!("https://nxsha.space/embed/{kind}/{id}"),
-            format!("https://rozgarlelo.modiplay.xyz/embed/tmdb/{kind}?id={id}"),
-            format!("https://primesrc.me/embed/{kind}?tmdb={id}"),
-            format!("https://ythd.org/embed/{id}"),
-            format!("https://vixsrc.to/embed/{kind}/{id}"),
-            format!("https://vidcore.io/embed/{kind}/{id}"),
-            format!("https://vidrock.net/embed/{kind}/{id}"),
-        ]
+/// The Vortex metadata proxy. It is the same `/api/tmdb` backend the Vortex app and website use:
+/// set either the full endpoint (`VORTEX_CATALOG_API_URL`) or the app's `VORTEX_API_HOST`.
+/// A value in the launch environment overrides the one built in.
+pub fn catalog_endpoint() -> Option<&'static str> {
+    static ENDPOINT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    ENDPOINT
+        .get_or_init(|| {
+            let runtime = |name| std::env::var(name).ok();
+            resolve_endpoint(
+                runtime("VORTEX_CATALOG_API_URL")
+                    .as_deref()
+                    .or(option_env!("VORTEX_CATALOG_API_URL")),
+                runtime("VORTEX_API_HOST")
+                    .as_deref()
+                    .or(option_env!("VORTEX_API_HOST")),
+            )
+        })
+        .as_deref()
+}
+
+fn resolve_endpoint(catalog_url: Option<&str>, api_host: Option<&str>) -> Option<String> {
+    let https = |value: &&str| value.starts_with("https://") && value.len() > "https://".len();
+    catalog_url
+        .map(str::trim)
+        .filter(https)
+        .map(str::to_owned)
+        .or_else(|| {
+            api_host
+                .map(str::trim)
+                .filter(https)
+                .map(|host| format!("{}/api/tmdb", host.trim_end_matches('/')))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_endpoint;
+
+    #[test]
+    fn catalog_endpoint_accepts_the_app_api_host() {
+        assert_eq!(
+            resolve_endpoint(None, Some("https://api.example/")).as_deref(),
+            Some("https://api.example/api/tmdb")
+        );
+        assert_eq!(
+            resolve_endpoint(Some("https://full.example/api/tmdb"), Some("https://x")).as_deref(),
+            Some("https://full.example/api/tmdb")
+        );
+        assert_eq!(resolve_endpoint(Some("http://insecure"), None), None);
     }
 }
