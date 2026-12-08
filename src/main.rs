@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod avatars;
 mod calendar;
 mod catalog;
 mod extractor;
@@ -337,6 +338,8 @@ struct Vortex {
     /// Pages to return to with Back.
     page_history: Vec<Page>,
     /// The Library page's tab: the watchlist or the watch history.
+    /// The avatar gallery's loaded searches.
+    avatar_gallery: avatars::Gallery,
     /// The episode calendar's place and loaded days.
     calendar: calendar::State,
     /// The Library page's Saved/History choice and grid filters.
@@ -553,6 +556,7 @@ impl Vortex {
             page_history: Vec::new(),
             library_filters: library::Filters::default(),
             calendar: calendar::State::default(),
+            avatar_gallery: avatars::Gallery::default(),
             focus_search: false,
             home: home_rows()
                 .into_iter()
@@ -1239,17 +1243,17 @@ impl Vortex {
     }
 
     /// The active profile's avatar for the Profile tab, ringed when the tab is chosen.
-    fn profile_tab_icon(&self, painter: &Painter, center: Pos2, size: f32, active: bool) {
-        let Some(profile) = self.active_profile() else {
+    fn profile_tab_icon(&mut self, painter: &Painter, center: Pos2, size: f32, active: bool) {
+        let Some(profile) = self.active_profile().cloned() else {
             return;
         };
-        painter.circle_filled(center, size / 2.0, profile.color());
-        painter.text(
+        profiles::draw_avatar(
+            painter,
+            &mut self.art,
+            &self.network,
+            &profile,
             center,
-            Align2::CENTER_CENTER,
-            profile.initial(),
-            strong(size * 0.45),
-            Color32::WHITE,
+            size / 2.0,
         );
         if active {
             painter.circle_stroke(center, size / 2.0 + 2.0, Stroke::new(1.5_f32, ACCENT));
@@ -1695,6 +1699,7 @@ impl eframe::App for Vortex {
             self.debug_settings();
             self.debug_library();
             self.debug_calendar();
+            self.debug_profiles();
         }
         if self.profile_gate(ctx) {
             return;
@@ -3019,37 +3024,7 @@ fn cast_card(
         let painter = ui.painter();
         painter.circle_filled(center, avatar / 2.0, CARD);
         match art.get(network, true, member.portrait()) {
-            Some(image) => {
-                let source = image.size_vec2();
-                let ratio = source.x / source.y;
-                // A centred square of the portrait, a little above the middle where faces are.
-                let uv = if ratio > 1.0 {
-                    Rect::from_center_size(pos2(0.5, 0.5), vec2(1.0 / ratio, 1.0))
-                } else {
-                    let h = ratio;
-                    Rect::from_min_size(pos2(0.0, ((1.0 - h) * 0.3).max(0.0)), vec2(1.0, h))
-                };
-                let mut mesh = egui::Mesh::with_texture(image.id());
-                let steps = 48;
-                mesh.vertices.push(egui::epaint::Vertex {
-                    pos: center,
-                    uv: uv.center(),
-                    color: Color32::WHITE,
-                });
-                for step in 0..=steps {
-                    let angle = std::f32::consts::TAU * step as f32 / steps as f32;
-                    let dir = vec2(angle.cos(), angle.sin());
-                    mesh.vertices.push(egui::epaint::Vertex {
-                        pos: center + dir * avatar / 2.0,
-                        uv: uv.center() + dir * uv.size() / 2.0,
-                        color: Color32::WHITE,
-                    });
-                    if step > 0 {
-                        mesh.add_triangle(0, step, step + 1);
-                    }
-                }
-                painter.add(Shape::mesh(mesh));
-            }
+            Some(image) => circle_image(painter, image, center, avatar / 2.0),
             None => {
                 let initial = member.name.chars().next().unwrap_or('?').to_string();
                 painter.text(

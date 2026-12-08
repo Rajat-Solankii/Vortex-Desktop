@@ -854,6 +854,39 @@ pub fn fetch_season(id: u32, season: u32) -> Result<Vec<Episode>, String> {
     .map(|data| data.episodes)
 }
 
+/// A person from TMDB's people lists.
+#[derive(Deserialize)]
+pub struct Star {
+    pub name: String,
+    #[serde(default)]
+    profile_path: Option<String>,
+    #[serde(default)]
+    pub known_for: Vec<Title>,
+}
+
+impl Star {
+    pub fn portrait(&self) -> Option<String> {
+        image_url(self.profile_path.as_deref(), "w342")
+    }
+}
+
+#[derive(Deserialize)]
+struct People {
+    results: Vec<Star>,
+}
+
+/// Popular people, or people matching `search`.
+pub fn fetch_people(search: &str) -> Result<Vec<Star>, String> {
+    let query = if search.is_empty() {
+        Query::new("person/popular")
+    } else {
+        Query::new("search/person")
+            .with("query", search)
+            .with("include_adult", false)
+    };
+    request::<People>(shared_client(), query).map(|people| people.results)
+}
+
 /// The title's IMDb id ("tt…"), which addon sources such as PenguPlay key their streams by.
 pub fn imdb_id(kind: Kind, id: u32) -> Result<String, String> {
     let client = Client::builder()

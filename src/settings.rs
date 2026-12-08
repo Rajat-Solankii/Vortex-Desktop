@@ -251,16 +251,13 @@ impl Vortex {
         )));
         wordmark(&mut wordmark_ui, &self.logo, 20.0);
         let center = pos2(rect.left() + 52.0, rect.bottom() - 52.0);
-        let color = profile.color();
-        let painter = ui.painter();
-        painter.circle_filled(center, 32.0, color.gamma_multiply(0.35));
-        painter.circle_stroke(center, 31.0, Stroke::new(2.0_f32, color));
-        painter.text(
+        profiles::draw_avatar(
+            ui.painter(),
+            &mut self.art,
+            &self.network,
+            &profile,
             center,
-            Align2::CENTER_CENTER,
-            profile.initial(),
-            strong(26.0),
-            TEXT,
+            32.0,
         );
         let name = fitted_text(ui, &profile.name, display(22.0), TEXT, width - 180.0, 1);
         let name_top = center.y - 30.0;

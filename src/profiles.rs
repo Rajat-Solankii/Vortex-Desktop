@@ -37,6 +37,16 @@ pub struct Profile {
     pub color: usize,
     #[serde(default)]
     pub pin: Option<Pin>,
+    /// A picture from the avatar gallery, shown instead of the initial.
+    #[serde(default)]
+    pub avatar: Option<Avatar>,
+}
+
+/// A gallery avatar: its picture and who it is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Avatar {
+    pub url: String,
+    pub name: String,
 }
 
 impl Profile {
@@ -135,6 +145,7 @@ impl ProfileStore {
             name: name.trim().to_owned(),
             color: color % COLORS.len(),
             pin: pin.map(|pin| Pin::new(id, pin)),
+            avatar: None,
         });
         id
     }
@@ -173,6 +184,8 @@ pub fn data_key(id: u32) -> String {
     format!("profile-{id}")
 }
 
+/// Only one screen exists at a time, so the editor's size doesn't matter.
+#[allow(clippy::large_enum_variant)]
 pub enum ProfileScreen {
     Choose { managing: bool },
     Edit(Draft),
@@ -190,6 +203,23 @@ pub struct Draft {
     error: Option<String>,
     confirm_delete: bool,
     focus: bool,
+    avatar: Option<Avatar>,
+    gallery_open: bool,
+    gallery_query: String,
+    /// The query the gallery shows, a moment after typing stops.
+    gallery_shown: String,
+    gallery_typed_at: Option<Instant>,
+    gallery_category: Option<avatars::Category>,
+    gallery_count: usize,
+    /// The keypad dialog for choosing a PIN.
+    pin_setup: Option<PinSetup>,
+}
+
+/// Choosing a PIN on the keypad: typed once, then again to confirm.
+pub struct PinSetup {
+    first: Option<String>,
+    entry: String,
+    error: Option<String>,
 }
 
 pub struct Unlock {
@@ -201,7 +231,6 @@ pub struct Unlock {
     failures: u32,
     locked_until: Option<Instant>,
     forgot: bool,
-    focus: bool,
 }
 
 impl Unlock {
@@ -214,7 +243,6 @@ impl Unlock {
             failures: 0,
             locked_until: None,
             forgot: false,
-            focus: true,
         }
     }
 }
@@ -228,6 +256,8 @@ enum Action {
     Save,
     Delete(u32),
     Back,
+    /// Back to the app, from the selection screen opened inside it.
+    Close,
 }
 
 impl Vortex {
@@ -334,6 +364,42 @@ impl Vortex {
         }
     }
 
+    /// Debug builds: `VORTEX_DEBUG_PROFILES=choose|manage|edit|gallery|pin` opens that
+    /// profile screen. Use it with `VORTEX_APP_ID`, as `pin` adds a locked test profile.
+    #[cfg(debug_assertions)]
+    pub fn debug_profiles(&mut self) {
+        let Some(view) = std::env::var("VORTEX_DEBUG_PROFILES")
+            .ok()
+            .filter(|view| !view.is_empty())
+        else {
+            return;
+        };
+        // SAFETY: only read on the UI thread, before anything else reads it.
+        unsafe { std::env::remove_var("VORTEX_DEBUG_PROFILES") };
+        self.debug_profile();
+        let tester = self.profile.unwrap_or(0);
+        match view.as_str() {
+            "manage" => self.show_profiles(true),
+            "edit" | "gallery" => {
+                if let Some(mut draft) = self.edit_draft(tester) {
+                    draft.gallery_open = view == "gallery";
+                    self.profile_screen = Some(ProfileScreen::Edit(draft));
+                }
+            }
+            "pin" => {
+                let locked = self
+                    .profiles
+                    .profiles
+                    .iter()
+                    .find(|profile| profile.name == "Locked")
+                    .map(|profile| profile.id)
+                    .unwrap_or_else(|| self.profiles.add("Locked", 4, Some("1234")));
+                self.profile_screen = Some(ProfileScreen::Unlock(Unlock::new(locked, false)));
+            }
+            _ => self.show_profiles(false),
+        }
+    }
+
     fn reset_view(&mut self) {
         self.stop_playback();
         self.coming_soon = None;
@@ -367,6 +433,14 @@ impl Vortex {
             error: None,
             confirm_delete: false,
             focus: true,
+            avatar: None,
+            gallery_open: false,
+            gallery_query: String::new(),
+            gallery_shown: String::new(),
+            gallery_typed_at: None,
+            gallery_category: None,
+            gallery_count: 12,
+            pin_setup: None,
         }
     }
 
@@ -382,6 +456,14 @@ impl Vortex {
             error: None,
             confirm_delete: false,
             focus: false,
+            avatar: profile.avatar.clone(),
+            gallery_open: false,
+            gallery_query: String::new(),
+            gallery_shown: String::new(),
+            gallery_typed_at: None,
+            gallery_category: None,
+            gallery_count: 12,
+            pin_setup: None,
         })
     }
 
@@ -422,12 +504,13 @@ impl Vortex {
             draft.error = Some(error.to_owned());
             return;
         }
-        let (id, color, lock) = (draft.id, draft.color, draft.lock);
+        let (id, color, lock, avatar) = (draft.id, draft.color, draft.lock, draft.avatar.clone());
         match id {
             Some(id) => {
                 if let Some(profile) = self.profiles.get_mut(id) {
                     profile.name = name;
                     profile.color = color;
+                    profile.avatar = avatar;
                     if !lock {
                         profile.pin = None;
                     } else if !pin.is_empty() {
@@ -441,6 +524,9 @@ impl Vortex {
                 let id = self
                     .profiles
                     .add(&name, color, lock.then_some(pin.as_str()));
+                if let Some(profile) = self.profiles.get_mut(id) {
+                    profile.avatar = avatar;
+                }
                 if first {
                     // Keep what was watched before profiles existed.
                     self.profile_data.insert(
@@ -466,36 +552,97 @@ impl Vortex {
         }
         self.stop_playback();
         let mut action = None;
+        let can_go_back = self.profile.is_some();
         CentralPanel::default()
             .frame(Frame::NONE.fill(BACKGROUND))
             .show(ctx, |ui| {
+                // A soft wash of the active profile's colour from the top, as the app's backdrop.
+                let tint = self
+                    .profile
+                    .and_then(|id| self.profiles.get(id))
+                    .or(self.profiles.profiles.first())
+                    .map_or(ACCENT, Profile::color);
+                let rect = ui.max_rect();
+                fade(
+                    ui.painter(),
+                    Rect::from_min_size(rect.min, vec2(rect.width(), rect.height() * 0.55)),
+                    [
+                        tint.gamma_multiply(0.16),
+                        tint.gamma_multiply(0.16),
+                        Color32::TRANSPARENT,
+                        Color32::TRANSPARENT,
+                    ],
+                );
+                let choosing = matches!(
+                    self.profile_screen,
+                    Some(ProfileScreen::Choose { .. } | ProfileScreen::Unlock(_))
+                );
+                if choosing && can_go_back {
+                    let back = Rect::from_min_size(rect.min + vec2(20.0, 16.0), Vec2::splat(40.0));
+                    if back_button(ui, back, "Back to Vortex (Esc)") {
+                        action = Some(Action::Close);
+                    }
+                }
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let height = ui.available_height();
                         ui.vertical_centered(|ui| {
                             ui.add_space(28.0);
-                            wordmark(ui, &self.logo, 26.0);
                             let top = ui.cursor().top();
-                            let mut content = |ui: &mut Ui| match self.profile_screen.as_mut() {
+                            let (art, network, gallery) =
+                                (&mut self.art, &self.network, &mut self.avatar_gallery);
+                            let content = match self.profile_screen.as_mut() {
+                                Some(ProfileScreen::Edit(_)) => 760.0,
+                                _ => 420.0,
+                            };
+                            // Near the middle of the window, without moving as the form grows.
+                            ui.add_space(((height - top - content) / 2.0).max(20.0));
+                            let screen_action = match self.profile_screen.as_mut() {
                                 Some(ProfileScreen::Choose { managing }) => {
-                                    choose_screen(ui, &self.profiles, self.profile, *managing)
-                                }
-                                Some(ProfileScreen::Edit(draft)) => {
-                                    edit_screen(ui, draft, &self.profiles)
+                                    wordmark(ui, &self.logo, 34.0);
+                                    ui.add_space(20.0);
+                                    choose_screen(
+                                        ui,
+                                        &self.profiles,
+                                        *managing,
+                                        can_go_back,
+                                        art,
+                                        network,
+                                    )
                                 }
                                 Some(ProfileScreen::Unlock(unlock)) => {
-                                    unlock_screen(ui, unlock, &self.profiles)
+                                    wordmark(ui, &self.logo, 34.0);
+                                    ui.add_space(20.0);
+                                    let editing = unlock.then_edit;
+                                    // The selection screen stays behind the PIN dialog.
+                                    let _ = choose_screen(
+                                        ui,
+                                        &self.profiles,
+                                        editing,
+                                        false,
+                                        art,
+                                        network,
+                                    );
+                                    None
+                                }
+                                Some(ProfileScreen::Edit(draft)) => {
+                                    edit_screen(ui, draft, &self.profiles, art, network, gallery)
                                 }
                                 None => None,
                             };
-                            // Near the middle of the window, without moving as the form grows.
-                            ui.add_space(((height - top - 640.0) / 2.0).max(36.0));
-                            action = content(ui);
+                            if action.is_none() {
+                                action = screen_action;
+                            }
                             ui.add_space(40.0);
                         });
                     });
             });
+        if let Some(ProfileScreen::Unlock(unlock)) = self.profile_screen.as_mut()
+            && let Some(dialog_action) = unlock_dialog(ctx, unlock, &self.profiles)
+        {
+            action = Some(dialog_action);
+        }
         if let Some(action) = action {
             self.profile_action(action);
         }
@@ -543,6 +690,7 @@ impl Vortex {
                 self.profile_screen = Some(ProfileScreen::Choose { managing });
             }
             Action::Save => self.save_draft(),
+            Action::Close => self.profile_screen = None,
             Action::Delete(id) => self.delete_profile(id),
             Action::Back => {
                 let managing = matches!(
@@ -561,7 +709,7 @@ impl Vortex {
     /// The avatar at the end of the navigation bar, with the profile menu.
     /// The profile switcher, above the Profile tab: it opens on a click when `on_click`,
     /// and always on a right-click.
-    pub fn profile_menu(&self, anchor: &Response, on_click: bool) -> Option<MenuChoice> {
+    pub fn profile_menu(&mut self, anchor: &Response, on_click: bool) -> Option<MenuChoice> {
         let profile = self.active_profile()?.clone();
         let mut chosen = None;
         let popup = if on_click {
@@ -575,7 +723,15 @@ impl Vortex {
             for other in &self.profiles.profiles {
                 let current = other.id == profile.id;
                 let row = ui.horizontal(|ui| {
-                    avatar(ui, other, 28.0, 8);
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                    draw_avatar(
+                        ui.painter(),
+                        &mut self.art,
+                        &self.network,
+                        other,
+                        rect.center(),
+                        14.0,
+                    );
                     ui.label(
                         RichText::new(&other.name)
                             .font(if current {
@@ -653,91 +809,206 @@ pub enum MenuChoice {
     Manage,
 }
 
-fn heading(ui: &mut Ui, title: &str, subtitle: &str) {
-    ui.label(
-        RichText::new(title)
-            .font(strong(38.0))
-            .color(TEXT)
-            .extra_letter_spacing(-0.8),
-    );
-    if !subtitle.is_empty() {
-        ui.add_space(6.0);
-        ui.label(RichText::new(subtitle).size(15.0).color(MUTED));
+/// A profile's round avatar, as the app draws it: the chosen picture on a tinted ring, or
+/// the initial in the profile's colour on a faint disc.
+pub fn draw_avatar(
+    painter: &Painter,
+    art: &mut Artwork,
+    network: &Network,
+    profile: &Profile,
+    center: Pos2,
+    radius: f32,
+) {
+    let color = profile.color();
+    let picture = profile
+        .avatar
+        .as_ref()
+        .and_then(|avatar| art.get(network, true, Some(avatar.url.clone())));
+    match picture {
+        Some(image) => {
+            painter.circle_filled(center, radius * 1.1, color.gamma_multiply(0.2));
+            painter.circle_filled(center, radius, CARD);
+            circle_image(painter, image, center, radius);
+        }
+        None => {
+            painter.circle_filled(center, radius, color.gamma_multiply(0.15));
+            painter.circle_stroke(
+                center,
+                radius - 1.0,
+                Stroke::new((radius / 25.0).max(1.0), color.gamma_multiply(0.4)),
+            );
+            painter.text(
+                center,
+                Align2::CENTER_CENTER,
+                profile.initial(),
+                strong(radius * 0.76),
+                color,
+            );
+        }
     }
 }
 
+/// The app's profile card: a 100 px avatar with its name, and a lock or edit badge.
+fn profile_card(
+    ui: &mut Ui,
+    rect: Rect,
+    profile: Option<&Profile>,
+    editing: bool,
+    art: &mut Artwork,
+    network: &Network,
+    appear: f32,
+) -> bool {
+    let id = Id::new(("profile card", profile.map(|profile| profile.id)));
+    let response = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    // The app's entrance: up and in; and a slight shrink while pressed.
+    let pressed = response.is_pointer_button_down_on();
+    let scale = (0.85 + 0.15 * appear) * if pressed { 0.95 } else { 1.0 };
+    let center = pos2(rect.center().x, rect.top() + 63.0 + (1.0 - appear) * 30.0);
+    let radius = 50.0 * scale;
+    let painter = ui.painter().clone();
+    match profile {
+        Some(profile) => {
+            draw_avatar(&painter, art, network, profile, center, radius);
+            if response.hovered() {
+                painter.circle_stroke(center, radius + 5.0, Stroke::new(2.0_f32, TEXT));
+            }
+            let badge = center + vec2(radius * 0.72, radius * 0.72);
+            if editing {
+                painter.circle_filled(badge, 17.0, BACKGROUND);
+                painter.circle_filled(badge, 15.0, ACCENT);
+                pencil_icon(&painter, badge, 7.0, ON_ACCENT);
+            } else if profile.locked() {
+                painter.circle_filled(badge, 15.0, BACKGROUND);
+                painter.circle_filled(badge, 13.0, CARD);
+                lock_icon(&painter, badge - vec2(0.0, 1.5), 4.5, SOFT_TEXT);
+            }
+            let name = painter.layout(profile.name.clone(), semibold(16.0), TEXT, rect.width());
+            painter.galley(
+                pos2(
+                    rect.center().x - name.size().x / 2.0,
+                    center.y + 50.0 + 18.0,
+                ),
+                name,
+                TEXT,
+            );
+        }
+        None => {
+            painter.circle_filled(
+                center,
+                radius,
+                if response.hovered() { HOVER } else { PANEL },
+            );
+            painter.circle_stroke(
+                center,
+                radius - 1.0,
+                Stroke::new(2.0_f32, Color32::from_white_alpha(40)),
+            );
+            let arm = 16.0 * scale;
+            let stroke = Stroke::new(2.6_f32, SOFT_TEXT);
+            painter.line_segment([center - vec2(arm, 0.0), center + vec2(arm, 0.0)], stroke);
+            painter.line_segment([center - vec2(0.0, arm), center + vec2(0.0, arm)], stroke);
+            painter.text(
+                pos2(rect.center().x, center.y + 50.0 + 18.0),
+                Align2::CENTER_TOP,
+                "Add Profile",
+                semibold(16.0),
+                SOFT_TEXT,
+            );
+        }
+    }
+    response.clicked()
+}
+
+/// "Who's watching?", as the app's selection screen. Returns what was clicked.
 fn choose_screen(
     ui: &mut Ui,
     store: &ProfileStore,
-    current: Option<u32>,
-    managing: bool,
+    editing: bool,
+    can_go_back: bool,
+    art: &mut Artwork,
+    network: &Network,
 ) -> Option<Action> {
     let mut action = None;
-    heading(
-        ui,
-        if managing {
-            "Manage profiles"
-        } else {
-            "Who's watching?"
-        },
-        if managing {
-            "Choose a profile to rename, recolour, lock or delete."
-        } else {
-            ""
-        },
+    let appear = ui
+        .ctx()
+        .animate_bool_with_time(Id::new("profiles appear"), true, 0.5);
+    ui.label(
+        RichText::new("Who's watching?")
+            .font(display(30.0))
+            .color(TEXT.gamma_multiply(appear)),
     );
-    ui.add_space(36.0);
-    let available = ui.available_width() - 32.0;
-    let tile = if available < 560.0 { 104.0 } else { 136.0 };
-    let gap = if available < 560.0 { 18.0 } else { 28.0 };
-    let tiles = store.profiles.len() + usize::from(!managing && !store.is_full());
-    let per_row = (((available + gap) / (tile + gap)).floor() as usize).clamp(1, 6);
+    ui.add_space(32.0);
+    let width = ui.available_width();
+    let wide = width >= 768.0;
+    let card = vec2(150.0, 160.0);
+    let gap = 20.0;
+    let cards = store.profiles.len() + usize::from(editing && !store.is_full());
+    let per_row = if wide { cards.max(1) } else { 2 };
     let mut index = 0;
-    while index < tiles {
-        let count = per_row.min(tiles - index);
-        let width = count as f32 * tile + (count - 1) as f32 * gap;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            ui.add_space(((ui.available_width() - width) / 2.0).max(0.0) - gap.min(0.0));
-            for slot in index..index + count {
-                match store.profiles.get(slot) {
-                    Some(profile) => {
-                        let response = profile_tile(
-                            ui,
-                            Some(profile),
-                            tile,
-                            managing,
-                            current == Some(profile.id),
-                        );
-                        if response.clicked() {
-                            action = Some(if managing {
-                                Action::Edit(profile.id)
-                            } else {
-                                Action::Open(profile.id)
-                            });
-                        }
+    while index < cards {
+        let count = per_row.min(cards - index);
+        let row_width = count as f32 * card.x + (count - 1) as f32 * gap;
+        let (row, _) = ui.allocate_exact_size(vec2(width, card.y), Sense::hover());
+        let left = row.center().x - row_width / 2.0;
+        for slot in index..index + count {
+            let rect = Rect::from_min_size(
+                pos2(left + (slot - index) as f32 * (card.x + gap), row.top()),
+                card,
+            );
+            // Each card arrives a moment after the one before, as the app staggers them.
+            let shown = (appear * 1.4 - slot as f32 * 0.08).clamp(0.0, 1.0);
+            match store.profiles.get(slot) {
+                Some(profile) => {
+                    if profile_card(ui, rect, Some(profile), editing, art, network, shown) {
+                        action = Some(if editing {
+                            Action::Edit(profile.id)
+                        } else {
+                            Action::Open(profile.id)
+                        });
                     }
-                    None => {
-                        if profile_tile(ui, None, tile, false, false).clicked() {
-                            action = Some(Action::Add);
-                        }
+                }
+                None => {
+                    if profile_card(ui, rect, None, false, art, network, shown) {
+                        action = Some(Action::Add);
                     }
                 }
             }
-        });
-        ui.add_space(18.0);
+        }
+        ui.add_space(20.0);
         index += count;
     }
-    ui.add_space(22.0);
-    let label = if managing { "Done" } else { "Manage profiles" };
-    if sized_button(ui, label, managing, vec2(180.0, 44.0), 15.0).clicked() {
-        action = Some(Action::Manage(!managing));
+    if appear < 1.0 {
+        ui.ctx().request_repaint();
     }
-    if managing && !store.is_full() {
-        ui.add_space(10.0);
-        if sized_button(ui, "Add profile", false, vec2(180.0, 44.0), 15.0).clicked() {
-            action = Some(Action::Add);
-        }
+    ui.add_space(14.0);
+    // The app's Manage Profiles pill, which turns into Done.
+    let text = if editing { "Done" } else { "Manage Profiles" };
+    let color = if editing {
+        ACCENT
+    } else {
+        Color32::from_white_alpha(230)
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), semibold(16.0), color);
+    let (rect, response) = ui.allocate_exact_size(galley.size() + vec2(48.0, 20.0), Sense::click());
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    let painter = ui.painter();
+    let (fill, edge) = if editing {
+        (ACCENT.gamma_multiply(0.22), ACCENT.gamma_multiply(0.55))
+    } else {
+        (
+            Color32::from_white_alpha(if response.hovered() { 32 } else { 20 }),
+            Color32::from_white_alpha(46),
+        )
+    };
+    painter.rect_filled(rect, 24, fill);
+    painter.rect_stroke(rect, 24, Stroke::new(1.0_f32, edge), StrokeKind::Inside);
+    painter.galley(rect.center() - galley.size() / 2.0, galley, color);
+    if response.clicked() {
+        action = Some(Action::Manage(!editing));
     }
     ui.add_space(18.0);
     ui.label(
@@ -745,136 +1016,840 @@ fn choose_screen(
             .size(12.5)
             .color(MUTED),
     );
+    if can_go_back && ui.input(|input| input.key_pressed(Key::Escape)) {
+        action = Some(Action::Close);
+    }
     action
 }
 
-fn profile_tile(
-    ui: &mut Ui,
-    profile: Option<&Profile>,
-    size: f32,
-    managing: bool,
-    current: bool,
-) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(size, size + 44.0), Sense::click());
-    let response = response.on_hover_cursor(CursorIcon::PointingHand);
-    let hovered = response.hovered();
-    let square = Rect::from_min_size(rect.min, Vec2::splat(size));
+/// The app's back button: a small rounded square with an arrow.
+fn back_button(ui: &mut Ui, rect: Rect, hint: &str) -> bool {
+    let response = ui
+        .interact(rect, Id::new(("profiles back", hint)), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(hint);
     let painter = ui.painter();
-    let radius = (size * 0.16) as u8;
-    match profile {
-        Some(profile) => {
-            painter.rect_filled(square, radius, profile.color());
-            fade(
-                painter,
-                square,
-                [
-                    Color32::TRANSPARENT,
-                    Color32::TRANSPARENT,
-                    Color32::from_black_alpha(60),
-                    Color32::from_black_alpha(60),
-                ],
-            );
-            if managing {
-                painter.rect_filled(square, radius, Color32::from_black_alpha(110));
-                pencil_icon(
-                    painter,
-                    square.center() - vec2(0.0, size * 0.08),
-                    size * 0.15,
-                    Color32::WHITE,
-                );
-                painter.text(
-                    square.center() + vec2(0.0, size * 0.2),
-                    Align2::CENTER_CENTER,
-                    "Edit",
-                    semibold(size * 0.11),
-                    Color32::WHITE,
-                );
-            } else {
-                painter.text(
-                    square.center(),
-                    Align2::CENTER_CENTER,
-                    profile.initial(),
-                    strong(size * 0.42),
-                    Color32::WHITE,
-                );
-            }
-            if hovered || current && !managing {
-                painter.rect_stroke(
-                    square.expand(4.0),
-                    radius + 4,
-                    Stroke::new(
-                        if hovered { 3.0_f32 } else { 2.0 },
-                        if hovered {
-                            TEXT
-                        } else {
-                            Color32::from_white_alpha(70)
-                        },
-                    ),
-                    StrokeKind::Inside,
-                );
-            }
-            let name_color = if hovered { TEXT } else { SOFT_TEXT };
-            let galley =
-                painter.layout(profile.name.clone(), medium(15.0), name_color, size + 10.0);
-            let mut name_width = galley.size().x;
-            if profile.locked() {
-                name_width += 18.0;
-            }
-            let left = square.center().x - name_width / 2.0;
-            let top = square.bottom() + 14.0;
-            if profile.locked() {
-                lock_icon(painter, pos2(left + 6.0, top + 9.0), 5.5, MUTED);
-                painter.galley(pos2(left + 18.0, top), galley, name_color);
-            } else {
-                painter.galley(pos2(left, top), galley, name_color);
-            }
-        }
-        None => {
-            painter.rect_filled(square, radius, if hovered { HOVER } else { PANEL });
-            painter.rect_stroke(
-                square,
-                radius,
-                Stroke::new(1.5_f32, if hovered { TEXT } else { BORDER }),
-                StrokeKind::Inside,
-            );
-            let center = square.center();
-            let arm = size * 0.14;
-            let stroke = Stroke::new(3.0_f32, if hovered { TEXT } else { MUTED });
-            painter.line_segment([center - vec2(arm, 0.0), center + vec2(arm, 0.0)], stroke);
-            painter.line_segment([center - vec2(0.0, arm), center + vec2(0.0, arm)], stroke);
-            painter.text(
-                pos2(square.center().x, square.bottom() + 14.0),
-                Align2::CENTER_TOP,
-                "Add profile",
-                medium(15.0),
-                if hovered { TEXT } else { MUTED },
-            );
-        }
-    }
-    response
+    painter.rect_filled(rect, 12, if response.hovered() { HOVER } else { PANEL });
+    draw_icon(painter, Icon::Back, rect.center(), 16.0, TEXT);
+    response.clicked()
 }
 
-/// A profile's square avatar with its initial.
-pub fn avatar(ui: &mut Ui, profile: &Profile, size: f32, radius: u8) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+/// A rounded surface card, as the app's NuvioSurfaceCard.
+fn surface_card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    Frame::new()
+        .fill(PANEL)
+        .corner_radius(20)
+        .stroke(Stroke::new(1.0_f32, Color32::from_white_alpha(14)))
+        .inner_margin(Margin::same(20))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui);
+        });
+}
+
+#[derive(Clone, Copy)]
+enum ButtonKind {
+    Primary,
+    Secondary,
+    Danger,
+}
+
+/// A wide button: white for the main action, outlined in red for deleting.
+fn wide_button(ui: &mut Ui, text: &str, kind: ButtonKind) -> bool {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 52.0), Sense::click());
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
     let painter = ui.painter();
-    painter.rect_filled(rect, radius, profile.color());
+    let hovered = response.hovered();
+    let color = match kind {
+        ButtonKind::Primary => {
+            painter.rect_filled(
+                rect,
+                16,
+                if hovered {
+                    Color32::from_gray(222)
+                } else {
+                    TEXT
+                },
+            );
+            INK
+        }
+        ButtonKind::Secondary => {
+            painter.rect_filled(rect, 16, if hovered { HOVER } else { CARD });
+            TEXT
+        }
+        ButtonKind::Danger => {
+            painter.rect_filled(
+                rect,
+                16,
+                DANGER.gamma_multiply(if hovered { 0.16 } else { 0.06 }),
+            );
+            painter.rect_stroke(
+                rect,
+                16,
+                Stroke::new(1.0_f32, DANGER.gamma_multiply(0.6)),
+                StrokeKind::Inside,
+            );
+            DANGER
+        }
+    };
     painter.text(
         rect.center(),
         Align2::CENTER_CENTER,
-        profile.initial(),
-        strong(size * 0.45),
-        Color32::WHITE,
+        text,
+        strong(16.0),
+        color,
     );
-    if response.hovered() {
-        painter.rect_stroke(
-            rect.expand(2.0),
-            radius + 2,
-            Stroke::new(2.0_f32, TEXT),
-            StrokeKind::Inside,
-        );
+    response.clicked()
+}
+
+/// A small pill button inside cards.
+fn small_button(ui: &mut Ui, text: &str, danger: bool) -> bool {
+    let color = if danger { DANGER } else { TEXT };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), semibold(14.0), color);
+    let (rect, response) = ui.allocate_exact_size(galley.size() + vec2(28.0, 18.0), Sense::click());
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    let painter = ui.painter();
+    painter.rect_filled(rect, 14, if response.hovered() { HOVER } else { CARD });
+    painter.galley(rect.center() - galley.size() / 2.0, galley, color);
+    response.clicked()
+}
+
+/// The app's profile editor: identity, avatar gallery, security, then save and delete.
+fn edit_screen(
+    ui: &mut Ui,
+    draft: &mut Draft,
+    store: &ProfileStore,
+    art: &mut Artwork,
+    network: &Network,
+    gallery: &mut avatars::Gallery,
+) -> Option<Action> {
+    let mut action = None;
+    let onboarding = store.profiles.is_empty();
+    let width = ui.available_width().min(560.0);
+    ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+        ui.set_width(width);
+        // Back and the title.
+        ui.horizontal(|ui| {
+            if !onboarding {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                if back_button(ui, rect, "Back (Esc)") {
+                    action = Some(Action::Back);
+                }
+                ui.add_space(6.0);
+            }
+            ui.label(
+                RichText::new(match (onboarding, draft.id) {
+                    (true, _) => "Create your profile",
+                    (false, None) => "Add Profile",
+                    (false, Some(_)) => "Edit Profile",
+                })
+                .font(semibold(28.0))
+                .color(TEXT),
+            );
+        });
+        if onboarding {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Set up a profile on this device to get started. No account needed.")
+                    .size(14.0)
+                    .color(MUTED),
+            );
+        }
+        ui.add_space(18.0);
+
+        // Identity: the avatar, the name and the colour.
+        let preview = Profile {
+            id: draft.id.unwrap_or(0),
+            name: draft.name.clone(),
+            color: draft.color,
+            pin: None,
+            avatar: draft.avatar.clone(),
+        };
+        surface_card(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(124.0), Sense::hover());
+                draw_avatar(ui.painter(), art, network, &preview, rect.center(), 56.0);
+                if let Some(avatar) = &draft.avatar {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(&avatar.name).size(13.0).color(MUTED));
+                }
+            });
+            ui.add_space(14.0);
+            ui.label(RichText::new("Name").font(semibold(14.0)).color(SOFT_TEXT));
+            ui.add_space(6.0);
+            let name = ui.add(
+                TextEdit::singleline(&mut draft.name)
+                    .hint_text("Who's watching?")
+                    .char_limit(20)
+                    .font(medium(16.0))
+                    .margin(Margin::symmetric(14, 12))
+                    .background_color(BACKGROUND)
+                    .desired_width(f32::INFINITY),
+            );
+            if std::mem::take(&mut draft.focus) {
+                name.request_focus();
+            }
+            if name.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+                action = Some(Action::Save);
+            }
+            ui.add_space(14.0);
+            ui.label(
+                RichText::new("Colour")
+                    .font(semibold(14.0))
+                    .color(SOFT_TEXT),
+            );
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                for (index, color) in COLORS.iter().enumerate() {
+                    let (rect, response) =
+                        ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+                    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+                    ui.painter().circle_filled(rect.center(), 13.0, *color);
+                    if draft.color == index {
+                        ui.painter()
+                            .circle_stroke(rect.center(), 16.0, Stroke::new(2.5_f32, TEXT));
+                    } else if response.hovered() {
+                        ui.painter().circle_stroke(
+                            rect.center(),
+                            16.0,
+                            Stroke::new(1.5_f32, Color32::from_white_alpha(90)),
+                        );
+                    }
+                    if response.clicked() {
+                        draft.color = index;
+                    }
+                }
+            });
+        });
+        ui.add_space(14.0);
+
+        // The avatar gallery, folded away until opened.
+        surface_card(ui, |ui| {
+            let (row, response) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
+            let response = response.on_hover_cursor(CursorIcon::PointingHand);
+            let thumb = pos2(row.left() + 22.0, row.center().y);
+            draw_avatar(ui.painter(), art, network, &preview, thumb, 22.0);
+            ui.painter().text(
+                pos2(row.left() + 58.0, row.center().y - 9.0),
+                Align2::LEFT_CENTER,
+                "Choose avatar",
+                semibold(18.0),
+                TEXT,
+            );
+            let subtitle = match (&draft.avatar, draft.gallery_open) {
+                (Some(avatar), _) => avatar.name.clone(),
+                (None, true) => "Pick a character or search for one".to_owned(),
+                (None, false) => "Click to browse avatars".to_owned(),
+            };
+            ui.painter().text(
+                pos2(row.left() + 58.0, row.center().y + 11.0),
+                Align2::LEFT_CENTER,
+                subtitle,
+                FontId::proportional(13.5),
+                MUTED,
+            );
+            let open = ui.ctx().animate_bool_with_time(
+                Id::new("gallery chevron"),
+                draft.gallery_open,
+                0.2,
+            );
+            let chevron = pos2(row.right() - 14.0, row.center().y);
+            let tip = 3.0 - 6.0 * open;
+            ui.painter().add(Shape::line(
+                vec![
+                    chevron + vec2(-5.0, -tip),
+                    chevron + vec2(0.0, tip),
+                    chevron + vec2(5.0, -tip),
+                ],
+                Stroke::new(2.0_f32, MUTED),
+            ));
+            if response.clicked() {
+                draft.gallery_open = !draft.gallery_open;
+            }
+            if draft.gallery_open {
+                ui.add_space(14.0);
+                if let Some(chosen) = avatar_gallery(ui, draft, art, network, gallery) {
+                    draft.avatar = chosen;
+                    draft.gallery_open = false;
+                }
+            }
+        });
+        ui.add_space(14.0);
+
+        // Security: the PIN lock.
+        surface_card(ui, |ui| {
+            ui.label(RichText::new("Security").font(semibold(18.0)).color(TEXT));
+            ui.add_space(4.0);
+            let status = match (draft.lock, draft.pin.is_empty(), draft.had_pin) {
+                (false, _, _) => "No PIN lock. Anyone on this device can open this profile.",
+                (true, false, _) => "A new 4-digit PIN is set. It's saved with the profile.",
+                (true, true, true) => "Locked with a 4-digit PIN.",
+                (true, true, false) => "Choose a 4-digit PIN to lock this profile.",
+            };
+            ui.label(RichText::new(status).size(14.0).color(MUTED));
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if draft.lock {
+                    if small_button(ui, "Change PIN", false) {
+                        draft.pin_setup = Some(PinSetup::new());
+                    }
+                    if small_button(ui, "Remove PIN lock", true) {
+                        draft.lock = false;
+                        draft.pin.clear();
+                    }
+                } else if small_button(ui, "Set PIN lock", false) {
+                    draft.pin_setup = Some(PinSetup::new());
+                }
+            });
+        });
+
+        if let Some(error) = &draft.error {
+            ui.add_space(12.0);
+            ui.label(RichText::new(error).size(14.0).color(DANGER));
+        }
+        ui.add_space(18.0);
+        let save = if draft.id.is_some() {
+            "Save Changes"
+        } else {
+            "Create Profile"
+        };
+        if wide_button(ui, save, ButtonKind::Primary) {
+            action = Some(Action::Save);
+        }
+        if draft.id.is_some() {
+            ui.add_space(10.0);
+            if draft.confirm_delete {
+                ui.label(
+                    RichText::new(format!(
+                        "Delete {}? Its library, watch history and recent searches are removed \
+                         from this device.",
+                        draft.name.trim()
+                    ))
+                    .size(14.0)
+                    .color(SOFT_TEXT),
+                );
+                ui.add_space(10.0);
+                if wide_button(ui, "Delete Profile", ButtonKind::Danger) {
+                    action = draft.id.map(Action::Delete);
+                }
+                ui.add_space(8.0);
+                if wide_button(ui, "Keep It", ButtonKind::Secondary) {
+                    draft.confirm_delete = false;
+                }
+            } else if wide_button(ui, "Delete Profile", ButtonKind::Danger) {
+                draft.confirm_delete = true;
+            }
+        }
+    });
+    if !onboarding
+        && draft.pin_setup.is_none()
+        && ui.input(|input| input.key_pressed(Key::Escape))
+        && !ui.ctx().wants_keyboard_input()
+    {
+        action = Some(Action::Back);
     }
-    response.on_hover_cursor(CursorIcon::PointingHand)
+    // The PIN keypad, over everything.
+    if let Some(setup) = &mut draft.pin_setup {
+        match pin_setup_dialog(ui.ctx(), setup) {
+            Some(Some(pin)) => {
+                draft.pin = pin;
+                draft.lock = true;
+                draft.error = None;
+                draft.pin_setup = None;
+            }
+            Some(None) => draft.pin_setup = None,
+            None => {}
+        }
+    }
+    action
+}
+
+/// The app's avatar gallery: search, All / Anime / Movies & TV, and a grid of round
+/// portraits. Returns `Some(choice)` when one was picked (`None` inside for the initial).
+fn avatar_gallery(
+    ui: &mut Ui,
+    draft: &mut Draft,
+    art: &mut Artwork,
+    network: &Network,
+    gallery: &mut avatars::Gallery,
+) -> Option<Option<Avatar>> {
+    let mut chosen = None;
+    let field = ui.add(
+        TextEdit::singleline(&mut draft.gallery_query)
+            .hint_text("Search characters or actors")
+            .font(medium(15.0))
+            .margin(Margin::symmetric(14, 11))
+            .background_color(BACKGROUND)
+            .desired_width(f32::INFINITY),
+    );
+    if field.changed() {
+        draft.gallery_typed_at = Some(Instant::now());
+    }
+    // Search a moment after typing stops, as the app waits 400 ms.
+    if let Some(typed) = draft.gallery_typed_at {
+        let wait = Duration::from_millis(400);
+        if typed.elapsed() >= wait {
+            draft.gallery_typed_at = None;
+            draft.gallery_shown = draft.gallery_query.trim().to_owned();
+            draft.gallery_count = 12;
+        } else {
+            ui.ctx().request_repaint_after(wait - typed.elapsed());
+        }
+    }
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for (category, name) in [
+            (None, "All"),
+            (Some(avatars::Category::Anime), "Anime"),
+            (Some(avatars::Category::Movies), "Movies & TV"),
+        ] {
+            if pill(ui, name, draft.gallery_category == category, 32.0, 13.5).clicked() {
+                draft.gallery_category = category;
+                draft.gallery_count = 12;
+            }
+        }
+        if draft.avatar.is_some() && pill(ui, "Use initial", false, 32.0, 13.5).clicked() {
+            chosen = Some(None);
+        }
+    });
+    ui.add_space(12.0);
+    let Some(avatars) = gallery.get(&draft.gallery_shown, ui.ctx()) else {
+        ui.horizontal(|ui| {
+            ui.add(Spinner::new().size(20.0).color(MUTED));
+            ui.label(RichText::new("Loading avatars…").size(13.5).color(MUTED));
+        });
+        return chosen;
+    };
+    let matching: Vec<avatars::GalleryAvatar> = avatars
+        .iter()
+        .filter(|avatar| {
+            draft
+                .gallery_category
+                .is_none_or(|category| avatar.category == category)
+        })
+        .take(48)
+        .cloned()
+        .collect();
+    if matching.is_empty() {
+        let text = if draft.gallery_shown.is_empty() {
+            "Couldn't load avatars. Check your connection.".to_owned()
+        } else {
+            format!("No avatars found for \"{}\".", draft.gallery_shown)
+        };
+        ui.label(RichText::new(text).size(14.0).color(MUTED));
+        return chosen;
+    }
+    let width = ui.available_width();
+    let gap = 12.0;
+    let columns = ((width + gap) / (76.0 + gap)).floor().clamp(3.0, 6.0) as usize;
+    let cell = (width - gap * (columns - 1) as f32) / columns as f32;
+    let selected = draft.avatar.as_ref().map(|avatar| avatar.url.clone());
+    let shown: Vec<&avatars::GalleryAvatar> = matching.iter().take(draft.gallery_count).collect();
+    for row in shown.chunks(columns) {
+        let (area, _) = ui.allocate_exact_size(vec2(width, cell + 24.0), Sense::hover());
+        for (index, avatar) in row.iter().enumerate() {
+            let rect = Rect::from_min_size(
+                pos2(area.left() + index as f32 * (cell + gap), area.top()),
+                vec2(cell, cell + 24.0),
+            );
+            let response = ui
+                .interact(
+                    rect,
+                    Id::new(("gallery avatar", &avatar.image)),
+                    Sense::click(),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(match &avatar.subtitle {
+                    Some(subtitle) => format!("{} · {subtitle}", avatar.name),
+                    None => avatar.name.clone(),
+                });
+            let is_selected = selected.as_deref() == Some(avatar.image.as_str());
+            let center = pos2(rect.center().x, rect.top() + cell / 2.0);
+            let radius = cell / 2.0 - 2.0;
+            let visible = ui.is_rect_visible(rect);
+            let painter = ui.painter();
+            painter.circle_filled(center, radius, CARD);
+            if let Some(image) = art.get(network, visible, Some(avatar.image.clone())) {
+                circle_image(painter, image, center, radius);
+            }
+            let (ring, color) = if is_selected {
+                (3.0, ACCENT)
+            } else if response.hovered() {
+                (2.0, Color32::from_white_alpha(140))
+            } else {
+                (1.0_f32, Color32::from_white_alpha(30))
+            };
+            painter.circle_stroke(center, radius, Stroke::new(ring, color));
+            let name = fitted_text(
+                ui,
+                &avatar.name,
+                if is_selected {
+                    semibold(12.0)
+                } else {
+                    FontId::proportional(12.0)
+                },
+                if is_selected { ACCENT } else { TEXT },
+                cell,
+                1,
+            );
+            ui.painter().galley(
+                pos2(
+                    rect.center().x - name.size().x / 2.0,
+                    rect.top() + cell + 6.0,
+                ),
+                name,
+                TEXT,
+            );
+            if response.clicked() {
+                chosen = Some(Some(Avatar {
+                    url: avatar.image.clone(),
+                    name: avatar.name.clone(),
+                }));
+            }
+        }
+        ui.add_space(gap);
+    }
+    if matching.len() > draft.gallery_count && pill(ui, "Show more", false, 32.0, 13.5).clicked() {
+        draft.gallery_count += 12;
+    }
+    chosen
+}
+
+impl PinSetup {
+    fn new() -> Self {
+        Self {
+            first: None,
+            entry: String::new(),
+            error: None,
+        }
+    }
+}
+
+/// The app's keypad dialog for choosing a PIN: typed once, then again to confirm. Returns
+/// `Some(Some(pin))` when set, `Some(None)` when cancelled.
+fn pin_setup_dialog(ctx: &Context, setup: &mut PinSetup) -> Option<Option<String>> {
+    let confirming = setup.first.is_some();
+    let title = if confirming {
+        "Confirm PIN"
+    } else {
+        "Choose a PIN"
+    };
+    let subtitle = if confirming {
+        "Enter the same 4 digits again"
+    } else {
+        "4 digits, asked when this profile is opened"
+    };
+    let error = setup.error.clone();
+    match pin_dialog(
+        ctx,
+        "pin setup",
+        title,
+        subtitle,
+        &mut setup.entry,
+        error.as_deref(),
+        None,
+    ) {
+        PinInput::Cancel => Some(None),
+        PinInput::Complete(pin) => match &setup.first {
+            None => {
+                setup.first = Some(pin);
+                setup.error = None;
+                None
+            }
+            Some(first) if *first == pin => Some(Some(pin)),
+            Some(_) => {
+                setup.first = None;
+                setup.error = Some("The PINs didn't match. Start again.".to_owned());
+                None
+            }
+        },
+        PinInput::Forgot | PinInput::Typing => None,
+    }
+}
+
+enum PinInput {
+    Typing,
+    Complete(String),
+    Cancel,
+    Forgot,
+}
+
+/// The app's PIN dialog: a title, four dots, an error and a round keypad. Digits and
+/// Backspace work from the keyboard too. `forgot` adds "Forgot PIN?", and `Some(false)`
+/// there also stops input while locked out.
+fn pin_dialog(
+    ctx: &Context,
+    id: &str,
+    title: &str,
+    subtitle: &str,
+    entry: &mut String,
+    error: Option<&str>,
+    forgot: Option<bool>,
+) -> PinInput {
+    let mut result = PinInput::Typing;
+    let disabled = forgot == Some(false);
+    ctx.input(|input| {
+        for event in &input.events {
+            match event {
+                Event::Text(text) if !disabled => {
+                    for digit in text.chars().filter(char::is_ascii_digit) {
+                        if entry.len() < PIN_LENGTH {
+                            entry.push(digit);
+                        }
+                    }
+                }
+                Event::Key {
+                    key: Key::Backspace,
+                    pressed: true,
+                    ..
+                } => {
+                    entry.pop();
+                }
+                Event::Key {
+                    key: Key::Escape,
+                    pressed: true,
+                    ..
+                } => result = PinInput::Cancel,
+                _ => {}
+            }
+        }
+    });
+    Modal::new(Id::new(id))
+        .backdrop_color(Color32::from_black_alpha(170))
+        .frame(
+            Frame::new()
+                .fill(PANEL)
+                .corner_radius(28)
+                .stroke(Stroke::new(1.0_f32, Color32::from_white_alpha(16)))
+                .inner_margin(Margin::symmetric(28, 26)),
+        )
+        .show(ctx, |ui| {
+            ui.set_width(280.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new(title).font(display(22.0)).color(TEXT));
+                ui.add_space(4.0);
+                ui.label(RichText::new(subtitle).size(14.0).color(MUTED));
+                ui.add_space(24.0);
+                // Four dots: filled as digits come in, red on an error.
+                let (row, _) = ui.allocate_exact_size(vec2(112.0, 16.0), Sense::hover());
+                let color = if error.is_some() && entry.is_empty() {
+                    DANGER
+                } else {
+                    TEXT
+                };
+                for index in 0..PIN_LENGTH {
+                    let center = pos2(row.left() + 8.0 + index as f32 * 32.0, row.center().y);
+                    if index < entry.len() {
+                        ui.painter().circle_filled(center, 8.0, color);
+                    } else {
+                        ui.painter().circle_stroke(
+                            center,
+                            7.0,
+                            Stroke::new(2.0_f32, color.gamma_multiply(0.7)),
+                        );
+                    }
+                }
+                ui.add_space(10.0);
+                ui.label(RichText::new(error.unwrap_or(" ")).size(13.5).color(DANGER));
+                ui.add_space(14.0);
+                // The keypad: 1-9, then blank, 0 and delete.
+                let keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "del"];
+                for row in keys.chunks(3) {
+                    let (area, _) =
+                        ui.allocate_exact_size(vec2(3.0 * 64.0 + 2.0 * 20.0, 64.0), Sense::hover());
+                    for (index, key) in row.iter().enumerate() {
+                        if key.is_empty() {
+                            continue;
+                        }
+                        let center =
+                            pos2(area.left() + 32.0 + index as f32 * 84.0, area.center().y);
+                        let rect = Rect::from_center_size(center, Vec2::splat(64.0));
+                        let response = ui
+                            .interact(rect, Id::new((id, "key", *key)), Sense::click())
+                            .on_hover_cursor(CursorIcon::PointingHand);
+                        let fill = if response.is_pointer_button_down_on() {
+                            Color32::from_white_alpha(40)
+                        } else if response.hovered() {
+                            Color32::from_white_alpha(26)
+                        } else {
+                            Color32::from_white_alpha(14)
+                        };
+                        ui.painter().circle_filled(center, 32.0, fill);
+                        if *key == "del" {
+                            backspace_icon(ui.painter(), center, TEXT);
+                        } else {
+                            ui.painter().text(
+                                center,
+                                Align2::CENTER_CENTER,
+                                *key,
+                                medium(24.0),
+                                TEXT,
+                            );
+                        }
+                        if response.clicked() && !disabled {
+                            if *key == "del" {
+                                entry.pop();
+                            } else if entry.len() < PIN_LENGTH {
+                                entry.push_str(key);
+                            }
+                        }
+                    }
+                    ui.add_space(12.0);
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let width = if forgot.is_some() { 200.0 } else { 70.0 };
+                    ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
+                    if ui
+                        .add(
+                            Button::new(
+                                RichText::new("Cancel")
+                                    .font(semibold(14.0))
+                                    .color(SOFT_TEXT),
+                            )
+                            .frame(false),
+                        )
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        result = PinInput::Cancel;
+                    }
+                    if forgot.is_some()
+                        && ui
+                            .add(
+                                Button::new(
+                                    RichText::new("Forgot PIN?")
+                                        .font(semibold(14.0))
+                                        .color(ACCENT),
+                                )
+                                .frame(false),
+                            )
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                    {
+                        result = PinInput::Forgot;
+                    }
+                });
+            });
+        });
+    if matches!(result, PinInput::Typing) && entry.len() == PIN_LENGTH {
+        result = PinInput::Complete(std::mem::take(entry));
+    }
+    result
+}
+
+fn backspace_icon(painter: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.8_f32, color);
+    let body = vec![
+        center + vec2(-12.0, 0.0),
+        center + vec2(-5.0, -8.0),
+        center + vec2(11.0, -8.0),
+        center + vec2(11.0, 8.0),
+        center + vec2(-5.0, 8.0),
+    ];
+    painter.add(Shape::closed_line(body, stroke));
+    painter.line_segment([center + vec2(-1.0, -3.5), center + vec2(6.0, 3.5)], stroke);
+    painter.line_segment([center + vec2(-1.0, 3.5), center + vec2(6.0, -3.5)], stroke);
+}
+
+/// The app's PIN entry over the selection screen, with the lockout and Forgot PIN.
+fn unlock_dialog(ctx: &Context, unlock: &mut Unlock, store: &ProfileStore) -> Option<Action> {
+    let Some(profile) = store.get(unlock.id) else {
+        return Some(Action::Manage(false));
+    };
+    if unlock.forgot {
+        let mut action = None;
+        Modal::new(Id::new("forgot pin"))
+            .backdrop_color(Color32::from_black_alpha(170))
+            .frame(
+                Frame::new()
+                    .fill(PANEL)
+                    .corner_radius(28)
+                    .inner_margin(Margin::symmetric(28, 26)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(360.0);
+                ui.label(RichText::new("Forgot PIN?").font(display(22.0)).color(TEXT));
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(
+                        "Profiles stay on this device, so a forgotten PIN can't be recovered. \
+                         You can delete the profile, which removes its library, watch history \
+                         and recent searches.",
+                    )
+                    .size(14.0)
+                    .color(SOFT_TEXT),
+                );
+                ui.add_space(18.0);
+                if wide_button(ui, "Delete Profile", ButtonKind::Danger) {
+                    action = Some(Action::Delete(unlock.id));
+                }
+                ui.add_space(8.0);
+                if wide_button(ui, "Cancel", ButtonKind::Secondary) {
+                    unlock.forgot = false;
+                }
+            });
+        return action;
+    }
+    let waiting = unlock
+        .locked_until
+        .map(|until| until.saturating_duration_since(Instant::now()))
+        .filter(|left| !left.is_zero());
+    if waiting.is_none() && unlock.locked_until.take().is_some() {
+        unlock.failures = 0;
+        unlock.error = None;
+    }
+    let error = match waiting {
+        Some(left) => Some(format!(
+            "Too many attempts. Try again in {}s.",
+            left.as_secs() + 1
+        )),
+        None => unlock.error.clone(),
+    };
+    let subtitle = if unlock.then_edit {
+        format!("{} · to change this profile", profile.name)
+    } else {
+        profile.name.clone()
+    };
+    match pin_dialog(
+        ctx,
+        "pin entry",
+        "Enter PIN",
+        &subtitle,
+        &mut unlock.pin,
+        error.as_deref(),
+        Some(waiting.is_none()),
+    ) {
+        PinInput::Cancel => Some(Action::Manage(unlock.then_edit)),
+        PinInput::Forgot => {
+            unlock.forgot = true;
+            None
+        }
+        PinInput::Complete(pin) => {
+            if profile
+                .pin
+                .as_ref()
+                .is_none_or(|stored| stored.matches(profile.id, &pin))
+            {
+                return Some(Action::Unlock(unlock.id, unlock.then_edit));
+            }
+            unlock.failures += 1;
+            if unlock.failures >= MAX_ATTEMPTS {
+                unlock.locked_until = Some(Instant::now() + LOCKOUT);
+            } else {
+                unlock.error = Some("Incorrect PIN. Try again.".to_owned());
+            }
+            None
+        }
+        PinInput::Typing => None,
+    }
 }
 
 fn lock_icon(painter: &Painter, center: Pos2, size: f32, color: Color32) {
@@ -913,306 +1888,6 @@ fn pencil_icon(painter: &Painter, center: Pos2, size: f32, color: Color32) {
     ));
 }
 
-fn edit_screen(ui: &mut Ui, draft: &mut Draft, store: &ProfileStore) -> Option<Action> {
-    let mut action = None;
-    let onboarding = store.profiles.is_empty();
-    heading(
-        ui,
-        match (onboarding, draft.id) {
-            (true, _) => "Create your profile",
-            (false, None) => "Add profile",
-            (false, Some(_)) => "Edit profile",
-        },
-        if onboarding {
-            "Set up a profile on this device to get started. No account needed."
-        } else {
-            ""
-        },
-    );
-    ui.add_space(28.0);
-    let width = ui.available_width().min(520.0);
-    surface(20, 26).show(ui, |ui| {
-        ui.set_width(width - 52.0);
-        ui.with_layout(Layout::top_down(Align::Min), |ui| {
-            ui.vertical_centered(|ui| {
-                let preview = Profile {
-                    id: 0,
-                    name: draft.name.clone(),
-                    color: draft.color,
-                    pin: None,
-                };
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(96.0), Sense::hover());
-                ui.painter().rect_filled(rect, 16, preview.color());
-                ui.painter().text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    preview.initial(),
-                    strong(44.0),
-                    Color32::WHITE,
-                );
-            });
-            ui.add_space(20.0);
-            ui.label(RichText::new("Name").font(semibold(14.0)).color(SOFT_TEXT));
-            ui.add_space(4.0);
-            let name = ui.add(
-                TextEdit::singleline(&mut draft.name)
-                    .hint_text("Who's watching?")
-                    .char_limit(20)
-                    .font(medium(16.0))
-                    .margin(Margin::symmetric(12, 10))
-                    .desired_width(f32::INFINITY),
-            );
-            if std::mem::take(&mut draft.focus) {
-                name.request_focus();
-            }
-            if name.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
-                action = Some(Action::Save);
-            }
-            ui.add_space(16.0);
-            ui.label(
-                RichText::new("Colour")
-                    .font(semibold(14.0))
-                    .color(SOFT_TEXT),
-            );
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(7.0, 8.0);
-                for (index, color) in COLORS.iter().enumerate() {
-                    let (rect, response) =
-                        ui.allocate_exact_size(Vec2::splat(31.0), Sense::click());
-                    let response = response.on_hover_cursor(CursorIcon::PointingHand);
-                    ui.painter().circle_filled(rect.center(), 13.0, *color);
-                    if draft.color == index {
-                        ui.painter()
-                            .circle_stroke(rect.center(), 15.5, Stroke::new(2.5_f32, TEXT));
-                    } else if response.hovered() {
-                        ui.painter().circle_stroke(
-                            rect.center(),
-                            15.5,
-                            Stroke::new(1.5_f32, Color32::from_white_alpha(90)),
-                        );
-                    }
-                    if response.clicked() {
-                        draft.color = index;
-                    }
-                }
-            });
-            ui.add_space(18.0);
-            let toggled = ui
-                .checkbox(&mut draft.lock, "Lock this profile with a 4-digit PIN")
-                .changed();
-            if draft.lock {
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let field = ui.add(
-                        TextEdit::singleline(&mut draft.pin)
-                            .hint_text(if draft.had_pin { "New PIN" } else { "PIN" })
-                            .password(true)
-                            .char_limit(PIN_LENGTH)
-                            .font(medium(16.0))
-                            .margin(Margin::symmetric(12, 10))
-                            .desired_width(120.0),
-                    );
-                    if toggled {
-                        field.request_focus();
-                    }
-                    if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
-                        action = Some(Action::Save);
-                    }
-                    draft.pin.retain(|digit| digit.is_ascii_digit());
-                    if draft.had_pin {
-                        ui.label(
-                            RichText::new("Leave empty to keep the current PIN.")
-                                .size(12.5)
-                                .color(MUTED),
-                        );
-                    }
-                });
-            }
-            if let Some(error) = &draft.error {
-                ui.add_space(10.0);
-                ui.label(RichText::new(error).size(13.5).color(DANGER));
-            }
-            ui.add_space(22.0);
-            if draft.confirm_delete {
-                ui.label(
-                    RichText::new(format!(
-                        "Delete {}? Its library, watch history and recent searches are removed \
-                     from this device.",
-                        draft.name.trim()
-                    ))
-                    .size(14.0)
-                    .color(SOFT_TEXT),
-                );
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if sized_button(ui, "Delete profile", true, vec2(150.0, 42.0), 14.5).clicked() {
-                        action = draft.id.map(Action::Delete);
-                    }
-                    if sized_button(ui, "Keep it", false, vec2(110.0, 42.0), 14.5).clicked() {
-                        draft.confirm_delete = false;
-                    }
-                });
-            } else {
-                ui.horizontal(|ui| {
-                    if sized_button(
-                        ui,
-                        if draft.id.is_some() {
-                            "Save"
-                        } else {
-                            "Create profile"
-                        },
-                        true,
-                        vec2(if draft.id.is_some() { 110.0 } else { 150.0 }, 42.0),
-                        14.5,
-                    )
-                    .clicked()
-                    {
-                        action = Some(Action::Save);
-                    }
-                    if !onboarding
-                        && sized_button(ui, "Cancel", false, vec2(100.0, 42.0), 14.5).clicked()
-                    {
-                        action = Some(Action::Back);
-                    }
-                    if draft.id.is_some() {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add(
-                                    Button::new(
-                                        RichText::new("Delete").font(medium(14.0)).color(DANGER),
-                                    )
-                                    .frame(false),
-                                )
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                draft.confirm_delete = true;
-                            }
-                        });
-                    }
-                });
-            }
-        });
-    });
-    action
-}
-
-fn unlock_screen(ui: &mut Ui, unlock: &mut Unlock, store: &ProfileStore) -> Option<Action> {
-    let Some(profile) = store.get(unlock.id) else {
-        return Some(Action::Back);
-    };
-    let mut action = None;
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(104.0), Sense::hover());
-    ui.painter().rect_filled(rect, 17, profile.color());
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        profile.initial(),
-        strong(46.0),
-        Color32::WHITE,
-    );
-    ui.add_space(18.0);
-    heading(
-        ui,
-        &profile.name,
-        if unlock.then_edit {
-            "Enter this profile's PIN to change it."
-        } else {
-            "This profile is locked. Enter its PIN."
-        },
-    );
-    ui.add_space(24.0);
-    if unlock.forgot {
-        ui.label(
-            RichText::new(
-                "Profiles stay on this device, so a forgotten PIN can't be recovered. \
-                 You can delete the profile, which removes its library, watch history \
-                 and recent searches.",
-            )
-            .size(14.0)
-            .color(SOFT_TEXT),
-        );
-        ui.add_space(16.0);
-        ui.horizontal(|ui| {
-            ui.add_space((ui.available_width() - 270.0) / 2.0);
-            if sized_button(ui, "Delete profile", true, vec2(150.0, 42.0), 14.5).clicked() {
-                action = Some(Action::Delete(unlock.id));
-            }
-            if sized_button(ui, "Cancel", false, vec2(110.0, 42.0), 14.5).clicked() {
-                unlock.forgot = false;
-                unlock.focus = true;
-            }
-        });
-        return action;
-    }
-    let waiting = unlock
-        .locked_until
-        .map(|until| until.saturating_duration_since(Instant::now()))
-        .filter(|left| !left.is_zero());
-    if waiting.is_none() && unlock.locked_until.take().is_some() {
-        unlock.failures = 0;
-        unlock.error = None;
-        unlock.focus = true;
-    }
-    let field = ui.add_enabled(
-        waiting.is_none(),
-        TextEdit::singleline(&mut unlock.pin)
-            .password(true)
-            .char_limit(PIN_LENGTH)
-            .hint_text("PIN")
-            .font(strong(28.0))
-            .horizontal_align(Align::Center)
-            .margin(Margin::symmetric(12, 10))
-            .desired_width(180.0),
-    );
-    if std::mem::take(&mut unlock.focus) {
-        field.request_focus();
-    }
-    unlock.pin.retain(|digit| digit.is_ascii_digit());
-    if unlock.pin.len() == PIN_LENGTH {
-        let pin = std::mem::take(&mut unlock.pin);
-        if profile
-            .pin
-            .as_ref()
-            .is_none_or(|stored| stored.matches(profile.id, &pin))
-        {
-            return Some(Action::Unlock(unlock.id, unlock.then_edit));
-        }
-        unlock.failures += 1;
-        unlock.focus = true;
-        if unlock.failures >= MAX_ATTEMPTS {
-            unlock.locked_until = Some(Instant::now() + LOCKOUT);
-        } else {
-            unlock.error = Some("Incorrect PIN. Try again.".to_owned());
-        }
-    }
-    ui.add_space(12.0);
-    if let Some(left) = waiting {
-        ui.label(
-            RichText::new(format!(
-                "Too many attempts. Try again in {}s.",
-                left.as_secs() + 1
-            ))
-            .size(13.5)
-            .color(DANGER),
-        );
-    } else if let Some(error) = &unlock.error {
-        ui.label(RichText::new(error).size(13.5).color(DANGER));
-    }
-    ui.add_space(20.0);
-    ui.horizontal(|ui| {
-        ui.add_space((ui.available_width() - 250.0) / 2.0);
-        if sized_button(ui, "Back", false, vec2(110.0, 42.0), 14.5).clicked() {
-            action = Some(Action::Back);
-        }
-        if sized_button(ui, "Forgot PIN?", false, vec2(130.0, 42.0), 14.5).clicked() {
-            unlock.forgot = true;
-        }
-    });
-    action
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1226,6 +1901,21 @@ mod tests {
         assert!(!first.matches(2, "1234"), "a hash is tied to its profile");
         assert_ne!(first.hash, second.hash, "every PIN gets its own salt");
         assert!(!first.hash.contains("1234"));
+    }
+
+    #[test]
+    fn profiles_from_before_avatars_still_load() {
+        let saved = r#"{"profiles":[{"id":1,"name":"Rajat","color":0,"pin":null}],"last":1}"#;
+        let store: ProfileStore = serde_json::from_str(saved).expect("old store");
+        assert_eq!(store.profiles[0].avatar, None);
+        let mut profile = store.profiles[0].clone();
+        profile.avatar = Some(Avatar {
+            url: "https://example.com/a.png".to_owned(),
+            name: "Spike".to_owned(),
+        });
+        let again: Profile =
+            serde_json::from_str(&serde_json::to_string(&profile).unwrap()).unwrap();
+        assert_eq!(again.avatar, profile.avatar);
     }
 
     #[test]
@@ -1279,6 +1969,7 @@ mod tests {
             name: name.to_owned(),
             color: 0,
             pin: None,
+            avatar: None,
         };
         assert_eq!(profile("ravi").initial(), "R");
         assert_eq!(profile("  ").initial(), "?");

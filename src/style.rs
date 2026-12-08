@@ -250,6 +250,37 @@ pub fn surface(radius: u8, padding: i8) -> Frame {
         .inner_margin(padding)
 }
 
+/// `texture` cropped to a circle: the middle square of it, a little above centre for faces.
+pub fn circle_image(painter: &Painter, texture: &TextureHandle, center: Pos2, radius: f32) {
+    let source = texture.size_vec2();
+    let ratio = source.x / source.y;
+    let uv = if ratio > 1.0 {
+        Rect::from_center_size(pos2(0.5, 0.5), vec2(1.0 / ratio, 1.0))
+    } else {
+        Rect::from_min_size(pos2(0.0, ((1.0 - ratio) * 0.3).max(0.0)), vec2(1.0, ratio))
+    };
+    let mut mesh = egui::Mesh::with_texture(texture.id());
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: center,
+        uv: uv.center(),
+        color: Color32::WHITE,
+    });
+    let steps = 48;
+    for step in 0..=steps {
+        let angle = std::f32::consts::TAU * step as f32 / steps as f32;
+        let direction = vec2(angle.cos(), angle.sin());
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: center + direction * radius,
+            uv: uv.center() + direction * uv.size() / 2.0,
+            color: Color32::WHITE,
+        });
+        if step > 0 {
+            mesh.add_triangle(0, step, step + 1);
+        }
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
 pub fn cover(painter: &Painter, rect: Rect, image: &TextureHandle, radius: u8) {
     let source = image.size_vec2();
     let image_ratio = source.x / source.y;
