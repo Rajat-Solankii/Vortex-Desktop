@@ -1,9 +1,27 @@
+# Builds Vortex Desktop for Windows, macOS and Linux in separate jobs, signs the Windows and
+# macOS builds when their certificates are configured, and posts the packages to Telegram.
+#
+# Secrets (Settings → Secrets and variables → Actions); every group is optional:
+#   Catalog:   VORTEX_API_HOST or VORTEX_CATALOG_API_URL (used in private repositories)
+#   Windows:   ES_USERNAME, ES_PASSWORD, ES_CREDENTIAL_ID, ES_TOTP_SECRET (SSL.com eSigner)
+#   macOS:     MACOS_CERTIFICATE_P12 (base64 of the Developer ID Application .p12),
+#              MACOS_CERTIFICATE_PASSWORD, APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD
+#   Telegram:  TELEGRAM_API_ID, TELEGRAM_API_HASH (my.telegram.org), TELEGRAM_BOT_TOKEN,
+#              TELEGRAM_CHAT_ID (for example @yourchannel or -100…); the bot must be a channel admin
+# Variable (optional): VORTEX_PUBLISHER, the publisher name the Windows installer shows.
+
 name: Desktop builds
 
 on:
   push:
     branches: [main]
+    tags: ['v*']
   workflow_dispatch:
+    inputs:
+      telegram:
+        description: Post the packages to the Telegram channel
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -12,47 +30,225 @@ concurrency:
   group: desktop-build-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Private repositories use their secrets (either one is enough); public builds get a placeholder.
+  VORTEX_CATALOG_API_URL: ${{ github.event.repository.private && secrets.VORTEX_CATALOG_API_URL || (!github.event.repository.private && 'https://example.invalid/api/tmdb') || '' }}
+  VORTEX_API_HOST: ${{ github.event.repository.private && secrets.VORTEX_API_HOST || '' }}
+
 jobs:
-  build:
-    if: github.ref == 'refs/heads/main'
-    name: ${{ matrix.artifact }}
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    env:
+      SIGN: ${{ secrets.ES_USERNAME != '' && secrets.ES_CREDENTIAL_ID != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select stable Rust
+        run: rustup default stable
+      - name: Test and build
+        shell: bash
+        run: bash scripts/build-desktop.sh
+      - name: Stage files
+        shell: bash
+        run: |
+          mkdir -p stage dist
+          cp target/release/vortex-desktop.exe LICENSE README.md assets/Inter-OFL.txt stage/
+          echo "VERSION=$(awk -F\" '/^version = / { print $2; exit }' Cargo.toml)" >> "$GITHUB_ENV"
+
+      - name: Sign the app
+        if: env.SIGN == 'true'
+        uses: sslcom/esigner-codesign@develop
+        with:
+          command: sign
+          username: ${{ secrets.ES_USERNAME }}
+          password: ${{ secrets.ES_PASSWORD }}
+          credential_id: ${{ secrets.ES_CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.ES_TOTP_SECRET }}
+          file_path: ${{ github.workspace }}/stage/vortex-desktop.exe
+          override: true
+          malware_block: false
+          environment_name: PROD
+      - name: Build the installer
+        shell: pwsh
+        env:
+          PUBLISHER: ${{ vars.VORTEX_PUBLISHER || github.repository_owner }}
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y; }
+          & $iscc "/DAppVersion=$env:VERSION" "/DPublisher=$env:PUBLISHER" "/DSourceDir=$PWD\stage" "/DOutputDir=$PWD\dist" scripts\windows-installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Sign the installer
+        if: env.SIGN == 'true'
+        uses: sslcom/esigner-codesign@develop
+        with:
+          command: sign
+          username: ${{ secrets.ES_USERNAME }}
+          password: ${{ secrets.ES_PASSWORD }}
+          credential_id: ${{ secrets.ES_CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.ES_TOTP_SECRET }}
+          file_path: ${{ github.workspace }}/dist/Vortex-Setup-windows-x64.exe
+          override: true
+          malware_block: false
+          environment_name: PROD
+      - name: Package
+        shell: bash
+        run: |
+          (cd stage && 7z a -tzip ../dist/Vortex-windows-x64-portable.zip . >/dev/null)
+          ls -l dist
+      - name: Check signatures
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          foreach ($file in 'stage\vortex-desktop.exe', 'dist\Vortex-Setup-windows-x64.exe') {
+            $signature = Get-AuthenticodeSignature $file
+            "$file : $($signature.Status) — $($signature.SignerCertificate.Subject)"
+            if ($signature.Status -ne 'Valid') { exit 1 }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vortex-windows-x64
+          path: dist/*
+          if-no-files-found: error
+
+  macos:
+    name: macOS ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: windows-latest
-            artifact: vortex-windows-x64
-          - runner: ubuntu-24.04
-            artifact: vortex-linux-x64
           - runner: macos-15
-            artifact: vortex-macos-arm64
+            arch: arm64
           - runner: macos-15-intel
-            artifact: vortex-macos-x64
+            arch: x64
+    env:
+      SIGN: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+      NOTARIZE: ${{ secrets.APPLE_ID != '' && secrets.APPLE_TEAM_ID != '' && secrets.APPLE_APP_PASSWORD != '' }}
+      DMG: dist/Vortex-macos-${{ matrix.arch }}.dmg
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select stable Rust
+        run: rustup default stable
+      - name: Test and build
+        run: bash scripts/build-desktop.sh
+      - name: Sign the app with the Developer ID
+        if: env.SIGN == 'true'
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password=$(openssl rand -hex 16)
+          echo "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/certificate.p12"
+          identity=$(security find-identity -v -p codesigning "$keychain" | awk -F\" '/Developer ID Application/ { print $2; exit }')
+          test -n "$identity" || { echo "No Developer ID Application certificate in MACOS_CERTIFICATE_P12"; exit 1; }
+          echo "IDENTITY=$identity" >> "$GITHUB_ENV"
+          app=target/package-staging/vortex-macos-${{ matrix.arch }}/Vortex.app
+          codesign --force --options runtime --timestamp --entitlements scripts/macos-entitlements.plist --sign "$identity" "$app"
+          codesign --verify --strict --verbose=2 "$app"
+      - name: Make the disk image
+        run: |
+          mkdir -p dist dmg
+          cp -R target/package-staging/vortex-macos-${{ matrix.arch }}/Vortex.app dmg/
+          ln -s /Applications dmg/Applications
+          cp LICENSE dmg/
+          hdiutil create -volname Vortex -srcfolder dmg -ov -format UDZO "$DMG"
+          if [ "$SIGN" = true ]; then codesign --force --timestamp --sign "$IDENTITY" "$DMG"; fi
+      - name: Notarize
+        if: env.SIGN == 'true' && env.NOTARIZE == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          xcrun notarytool submit "$DMG" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+          xcrun stapler staple "$DMG"
+          spctl --assess --type open --context context:primary-signature --verbose "$DMG"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vortex-macos-${{ matrix.arch }}
+          path: ${{ env.DMG }}
+          if-no-files-found: error
+
+  linux:
+    name: Linux x64
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Install Linux dependencies
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libgl1-mesa-dev libgtk-3-dev libwebkit2gtk-4.1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev xvfb xauth
       - name: Select stable Rust
         run: rustup default stable
       - name: Test, build, and package
-        shell: bash
-        env:
-          # Private repositories use their secrets (either one is enough); public builds get a placeholder.
-          VORTEX_CATALOG_API_URL: ${{ github.event.repository.private && secrets.VORTEX_CATALOG_API_URL || (!github.event.repository.private && 'https://example.invalid/api/tmdb') || '' }}
-          VORTEX_API_HOST: ${{ github.event.repository.private && secrets.VORTEX_API_HOST || '' }}
         run: bash scripts/build-desktop.sh
-      - name: Check Linux GUI startup
-        if: runner.os == 'Linux'
+      - name: Check GUI startup
         run: |
           status=0
           timeout 10s xvfb-run -a target/release/vortex-desktop || status=$?
           test "$status" -eq 124
+      - name: Name the package
+        run: |
+          mkdir -p dist
+          cp target/packages/vortex-linux-x64.tar.gz dist/Vortex-linux-x64.tar.gz
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: target/packages/${{ matrix.artifact }}.tar.gz
+          name: vortex-linux-x64
+          path: dist/Vortex-linux-x64.tar.gz
           if-no-files-found: error
+
+  telegram:
+    name: Post to Telegram
+    needs: [windows, macos, linux]
+    # Release tags and manual runs post; pushes to main only build. Whatever built is posted
+    # even when another system failed.
+    if: ${{ !cancelled() && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.telegram)) }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: vortex-*
+          path: packages
+          merge-multiple: true
+      - uses: actions/checkout@v4
+        with:
+          path: source
+          sparse-checkout: scripts/telegram_upload.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Send the packages
+        env:
+          # MTProto (api_id + api_hash) logged in as the bot: files up to 2 GB.
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RESULTS: windows=${{ needs.windows.result }} macos=${{ needs.macos.result }} linux=${{ needs.linux.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          for name in TELEGRAM_API_ID TELEGRAM_API_HASH TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID; do
+            if [ -z "${!name}" ]; then
+              echo "::warning::Set the $name secret to post builds to Telegram."
+              exit 0
+            fi
+          done
+          python -m pip install --quiet 'telethon>=1.36,<2' cryptg
+          shopt -s nullglob
+          files=(packages/*Setup* packages/*portable* packages/*macos-arm64* packages/*macos-x64* packages/*linux*)
+          if [ ${#files[@]} -eq 0 ]; then echo "No packages were built."; exit 1; fi
+          export HEADER="Vortex Desktop $REF_NAME (${GITHUB_SHA::7})
+          $RESULTS
+          $RUN_URL"
+          python -I source/scripts/telegram_upload.py "${files[@]}"

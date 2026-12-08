@@ -68,7 +68,17 @@ bash scripts/build-desktop.sh
 
 The script runs the Rust tests with the locked dependencies, builds the release, and saves a `.tar.gz` archive under `target/packages`. The archive includes the executable or macOS `Vortex.app`, the GPL license, and the font license. macOS app bundles are ad hoc signed.
 
-The [Desktop builds workflow](.github/workflows/desktop.yml) uses the same script on pushes to `main`. You can also start it manually on `main` from **Actions → Desktop builds → Run workflow**. The workflow builds Windows x64, Linux x64, macOS Apple silicon, and macOS Intel. Download the packages from the run’s **Artifacts** section. Builds from a public repository use a placeholder endpoint, so those packages cannot load the catalog. For a package with catalog access, build locally with `VORTEX_API_HOST` or `VORTEX_CATALOG_API_URL` set, or configure either one as an Actions secret in a private repository.
+The [Desktop builds workflow](.github/workflows/desktop.yml) builds each system in its own job: **Windows x64** (an installer, `Vortex-Setup-windows-x64.exe`, and a portable zip), **macOS** Apple silicon and Intel (`.dmg`), and **Linux x64** (`.tar.gz`). It runs on pushes to `main`, on `v*` tags, and manually from **Actions → Desktop builds → Run workflow**. Download the packages from the run's **Artifacts** section. Builds from a public repository use a placeholder endpoint, so those packages cannot load the catalog. For a package with catalog access, build locally with `VORTEX_API_HOST` or `VORTEX_CATALOG_API_URL` set, or configure either one as an Actions secret in a private repository.
+
+Tags and manual runs also post the packages to a Telegram channel through Telegram's API (`api_id` and `api_hash` from [my.telegram.org](https://my.telegram.org), logged in as a bot), which allows files up to 2 GB. Add the bot to the channel as an admin and set the `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` (`@channel` or `-100…`) secrets. Without them the post is skipped.
+
+### Signing
+
+Unsigned builds still work, but Windows SmartScreen shows "Windows protected your PC" and macOS Gatekeeper blocks the app. Signing needs a certificate issued in the publisher's name; the workflow signs automatically once these secrets exist:
+
+- **Windows**: an OV code signing certificate from SSL.com with eSigner cloud signing (`ES_USERNAME`, `ES_PASSWORD`, `ES_CREDENTIAL_ID`, `ES_TOTP_SECRET`). The app and the installer are signed and timestamped. SmartScreen warnings fade as the signed downloads build reputation. Set the `VORTEX_PUBLISHER` Actions variable to the publisher name the installer shows.
+- **macOS**: an Apple Developer Program membership. Export the *Developer ID Application* certificate as a `.p12` and save it base64-encoded as `MACOS_CERTIFICATE_P12` with `MACOS_CERTIFICATE_PASSWORD`; add `APPLE_ID`, `APPLE_TEAM_ID` and an app-specific password as `APPLE_APP_PASSWORD` to notarize the disk image.
+- **Linux** packages are not signed.
 
 The build setting keeps the URL out of the source files. The installed app’s network requests can reveal the destination, so API access control must be enforced by the server.
 
