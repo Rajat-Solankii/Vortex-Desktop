@@ -1468,7 +1468,10 @@ fn timeline(
         let size = galley.size() + vec2(16.0, 8.0);
         let tip = Rect::from_center_size(
             pos2(
-                at(fraction).clamp(left + size.x / 2.0, right - size.x / 2.0),
+                // `clamp` panics when the bar is narrower than the tip, as in a small window.
+                at(fraction)
+                    .min(right - size.x / 2.0)
+                    .max(left + size.x / 2.0),
                 y - 28.0,
             ),
             size,

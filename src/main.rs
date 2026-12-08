@@ -78,6 +78,7 @@ fn main() -> eframe::Result {
         .unwrap_or_else(|| APP_ID.to_owned());
     #[cfg(not(debug_assertions))]
     let app_id = APP_ID;
+    log_crashes(&app_id);
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_app_id(app_id)
@@ -91,6 +92,34 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| Ok(Box::new(Vortex::new(cc)))),
     )
+}
+
+/// Release builds have no console, so a crash would vanish without a trace: write it to
+/// `crash.log` in the app's data folder (`%APPDATA%\me.watchvortex.desktop\data` on Windows).
+fn log_crashes(app_id: &str) {
+    let Some(dir) = eframe::storage_dir(app_id) else {
+        return;
+    };
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        use std::io::Write as _;
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        let when = time::OffsetDateTime::now_utc();
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("crash.log"))
+        {
+            let _ = writeln!(
+                file,
+                "--- {when} · Vortex {} on {}\n{info}\n{backtrace}\n",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS
+            );
+        }
+        default(info);
+    }));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
