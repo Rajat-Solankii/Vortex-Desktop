@@ -198,9 +198,29 @@ pub struct Track {
     pub external: bool,
     #[serde(default)]
     pub codec: Option<String>,
+    #[serde(default, rename = "demux-h")]
+    pub height: Option<i64>,
+    /// For HLS variants: the bitrate the playlist advertises.
+    #[serde(default, rename = "hls-bitrate")]
+    pub bitrate: Option<i64>,
 }
 
 impl Track {
+    /// "1080p · 4.8 Mbps" for a video track.
+    pub fn quality_label(&self) -> String {
+        let height = self.height.map(|height| format!("{height}p"));
+        let rate = self
+            .bitrate
+            .filter(|rate| *rate > 0)
+            .map(|rate| format!("{:.1} Mbps", rate as f64 / 1_000_000.0));
+        match (height, rate) {
+            (Some(height), Some(rate)) => format!("{height} · {rate}"),
+            (Some(height), None) => height,
+            (None, Some(rate)) => rate,
+            (None, None) => format!("Video {}", self.id),
+        }
+    }
+
     pub fn label(&self) -> String {
         let language = self.lang.as_deref().map(language_name);
         match (self.title.as_deref().filter(|t| !t.is_empty()), language) {
@@ -254,6 +274,8 @@ pub struct State {
     pub error: Option<String>,
     pub tracks: Vec<Track>,
     pub video_size: Option<[f64; 2]>,
+    /// The video track picked in the Quality panel; `None` lets mpv choose (the best).
+    pub video_choice: Option<i64>,
 }
 
 impl State {
@@ -263,6 +285,19 @@ impl State {
 
     pub fn subtitle_tracks(&self) -> impl Iterator<Item = &Track> {
         self.tracks.iter().filter(|track| track.kind == "sub")
+    }
+
+    /// The stream's video variants, highest first.
+    pub fn video_tracks(&self) -> Vec<&Track> {
+        let mut tracks: Vec<&Track> = self
+            .tracks
+            .iter()
+            .filter(|track| track.kind == "video")
+            .collect();
+        tracks.sort_by_key(|track| {
+            std::cmp::Reverse((track.height.unwrap_or(0), track.bitrate.unwrap_or(0)))
+        });
+        tracks
     }
 }
 
@@ -567,6 +602,15 @@ impl Mpv {
 
     pub fn set_speed(&mut self, speed: f64) {
         self.set("speed", &format!("{speed:.2}"));
+    }
+
+    /// Plays video track `id`, or lets mpv pick the best one again.
+    pub fn select_video(&mut self, id: Option<i64>) {
+        self.state.video_choice = id;
+        self.set(
+            "vid",
+            &id.map_or_else(|| "auto".to_owned(), |id| id.to_string()),
+        );
     }
 
     pub fn select_audio(&mut self, id: i64) {
@@ -899,6 +943,8 @@ mod tests {
             selected: false,
             external: false,
             codec: None,
+            height: None,
+            bitrate: None,
         };
         assert_eq!(track(None, Some("hin")).label(), "Hindi");
         assert_eq!(

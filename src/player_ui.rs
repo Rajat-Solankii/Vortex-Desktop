@@ -20,6 +20,7 @@ pub enum Panel {
     Speed,
     Sources,
     Episodes,
+    Quality,
 }
 
 impl Panel {
@@ -31,6 +32,7 @@ impl Panel {
             Self::Speed => "Playback speed",
             Self::Sources => "Sources",
             Self::Episodes => "Episodes",
+            Self::Quality => "Quality",
         }
     }
 }
@@ -114,6 +116,10 @@ struct Actions {
     volume: Option<f64>,
     mute: bool,
     lock: Option<bool>,
+    /// A video track from the Quality panel; `Some(None)` is Auto.
+    quality: Option<Option<i64>>,
+    /// One of PenguPlay's streams, by index.
+    pengu: Option<usize>,
     remaining: bool,
     more: bool,
 }
@@ -168,6 +174,7 @@ impl Vortex {
             error: None,
             resume: 0.0,
             failed: Vec::new(),
+            pengu: None,
         });
         let media = Media {
             url: url.clone(),
@@ -541,6 +548,25 @@ impl Vortex {
             }
             return;
         }
+        if let Some(index) = actions.pengu {
+            let stream = self
+                .playback
+                .as_ref()
+                .and_then(|playback| match &playback.pengu {
+                    Some(Load::Ready(streams)) => streams.get(index).cloned(),
+                    _ => None,
+                });
+            if let Some(stream) = stream {
+                self.player_panel = Panel::None;
+                if let (Some(playback), Ok(mpv)) = (&mut self.playback, &self.mpv)
+                    && mpv.state.position > 0.0
+                {
+                    playback.resume = mpv.state.position;
+                }
+                self.open_direct(stream.media, ctx);
+            }
+            return;
+        }
         if let Some(server) = actions.server {
             self.preferences.server = server;
             self.player_panel = Panel::None;
@@ -587,6 +613,9 @@ impl Vortex {
         }
         if let Some(audio) = actions.audio {
             mpv.select_audio(audio);
+        }
+        if let Some(video) = actions.quality {
+            mpv.select_video(video);
         }
         if let Some(speed) = actions.speed {
             mpv.set_speed(speed);
@@ -794,6 +823,57 @@ impl Vortex {
                             if option_row(ui, item.label(), detail, chosen == index + 1) {
                                 actions.server = Some(index + 1);
                             }
+                        }
+                        // Shown only once PenguPlay is added in Settings, as in the app.
+                        if let Some(streams) = self.playback.as_ref().and_then(|p| p.pengu.as_ref()) {
+                            ui.add_space(14.0);
+                            ui.label(RichText::new(pengu::NAME).font(semibold(14.0)).color(MUTED));
+                            ui.add_space(6.0);
+                            match streams {
+                                Load::Ready(streams) => {
+                                    let playing = self.playback.as_ref().and_then(|p| match &p.source {
+                                        Source::Playing(media) => Some(media.url.clone()),
+                                        Source::Resolving(_) => None,
+                                    });
+                                    for (index, stream) in streams.iter().enumerate() {
+                                        let label = format!("{} · {}", pengu::NAME, stream.quality);
+                                        let detail = (!stream.detail.is_empty()).then_some(stream.detail.as_str());
+                                        let current = playing.as_deref() == Some(stream.media.url.as_str());
+                                        if option_row(ui, &label, detail, current) && !current {
+                                            actions.pengu = Some(index);
+                                        }
+                                    }
+                                }
+                                Load::Failed(error) => {
+                                    ui.label(muted(error.clone()));
+                                }
+                                _ => {
+                                    ui.label(muted(format!("Looking for {} streams…", pengu::NAME)));
+                                }
+                            }
+                        }
+                    }
+                    Panel::Quality => {
+                        let tracks = state.video_tracks();
+                        let auto = state.video_choice.is_none();
+                        let best = tracks.first().map(|track| track.quality_label());
+                        if option_row(ui, "Auto", best.as_deref().map(|_| "The best the stream offers"), auto) {
+                            actions.quality = Some(None);
+                        }
+                        for track in &tracks {
+                            let chosen = state.video_choice == Some(track.id);
+                            let detail = (auto && track.selected).then_some("Playing now");
+                            if option_row(ui, &track.quality_label(), detail, chosen) {
+                                actions.quality = Some(Some(track.id));
+                            }
+                        }
+                        if tracks.len() <= 1 {
+                            ui.add_space(8.0);
+                            ui.label(muted(if tracks.is_empty() {
+                                "Qualities appear once the stream loads."
+                            } else {
+                                "This stream comes in one quality. Other servers in Sources may offer more."
+                            }));
                         }
                     }
                     Panel::Episodes => self.episodes_panel(ui, actions),
@@ -1036,6 +1116,7 @@ fn bottom_controls(
     }
     items.push(("subs", "Subtitles (C)".to_owned()));
     items.push(("audio", "Audio".to_owned()));
+    items.push(("quality", "Quality".to_owned()));
     items.push(("fit", row.fit.label().to_owned()));
     items.push(("sources", "Sources".to_owned()));
     if row.has_episodes {
@@ -1058,6 +1139,7 @@ fn bottom_controls(
                 "subs" => actions.panel = Some(Panel::Subtitles),
                 "audio" => actions.panel = Some(Panel::Audio),
                 "fit" => actions.fit = true,
+                "quality" => actions.panel = Some(Panel::Quality),
                 "sources" => actions.panel = Some(Panel::Sources),
                 "episodes" => actions.panel = Some(Panel::Episodes),
                 "speed" => actions.panel = Some(Panel::Speed),
@@ -1553,6 +1635,12 @@ fn action_icon(painter: &Painter, kind: &str, center: Pos2, size: f32, color: Co
             painter.line_segment([at(-5.5, -3.0), at(-2.5, -3.0)], stroke);
             painter.line_segment([at(5.5, 3.0), at(5.5, 0.0)], stroke);
             painter.line_segment([at(5.5, 3.0), at(2.5, 3.0)], stroke);
+        }
+        "quality" => {
+            // An "HD" badge.
+            let rect = Rect::from_min_max(at(-9.5, -7.0), at(9.5, 7.0));
+            painter.rect_stroke(rect, 2.5 * k, stroke, StrokeKind::Middle);
+            painter.text(center, Align2::CENTER_CENTER, "HD", strong(9.5 * k), color);
         }
         "speed" => {
             let points: Vec<Pos2> = (0..=14)

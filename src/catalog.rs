@@ -481,6 +481,28 @@ fn request<T: DeserializeOwned>(
         })
 }
 
+#[derive(Deserialize)]
+struct ExternalIds {
+    #[serde(default)]
+    imdb_id: Option<String>,
+}
+
+/// The title's IMDb id ("tt…"), which addon sources such as PenguPlay key their streams by.
+pub fn imdb_id(kind: Kind, id: u32) -> Result<String, String> {
+    let client = Client::builder()
+        .timeout(Duration::from_secs(10))
+        .user_agent(concat!("VortexDesktop/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|error| error.to_string());
+    request::<ExternalIds>(
+        &client,
+        Query::new(format!("{}/{id}/external_ids", kind.path())),
+    )?
+    .imdb_id
+    .filter(|imdb| imdb.starts_with("tt"))
+    .ok_or_else(|| "This title has no IMDb id.".to_owned())
+}
+
 fn execute(client: &Result<Client, String>, job: Job) -> Reply {
     match job {
         Job::Catalog(token, query) => Reply::Catalog(

@@ -42,6 +42,8 @@ pub enum Server {
     Vixsrc,
     Vidcore,
     Vidrock,
+    /// PenguPlay, the optional addon source; never raced, only tried after the servers.
+    Pengu,
 }
 
 impl Server {
@@ -65,6 +67,7 @@ impl Server {
             Self::Vixsrc => "Server 5",
             Self::Vidcore => "Server 6",
             Self::Vidrock => "Server 7",
+            Self::Pengu => "PenguPlay",
         }
     }
 
@@ -77,12 +80,13 @@ impl Server {
             Self::Vixsrc => "Server 5",
             Self::Vidcore => "Server 6",
             Self::Vidrock => "Server 7",
+            Self::Pengu => "PenguPlay",
         }
     }
 
     /// Plain HTTP never returns the stream for this server (bot challenge or JS-only player).
     fn tries_http(self) -> bool {
-        !matches!(self, Self::Ythd)
+        !matches!(self, Self::Ythd | Self::Pengu)
     }
 
     /// Expected resolve time before this session has measured the server.
@@ -95,6 +99,7 @@ impl Server {
             Self::Nxsha => 1_700.0,
             Self::Vidrock => 2_100.0,
             Self::Ythd => 4_500.0,
+            Self::Pengu => 9_000.0,
         }
     }
 
@@ -126,6 +131,7 @@ impl Server {
             (Self::Vidcore, false) => format!("https://vidcore.io/embed/movie/{id}"),
             (Self::Vidrock, true) => format!("https://vidrock.net/embed/tv/{id}/{s}/{e}"),
             (Self::Vidrock, false) => format!("https://vidrock.net/embed/movie/{id}"),
+            (Self::Pengu, _) => crate::pengu::WEBSITE_URL.to_owned(),
         }
     }
 }

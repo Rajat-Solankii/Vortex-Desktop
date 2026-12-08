@@ -3,6 +3,7 @@
 mod catalog;
 mod extractor;
 mod mpv;
+mod pengu;
 mod player_ui;
 mod profiles;
 mod stream_server;
@@ -344,6 +345,8 @@ struct Vortex {
     extractor: Arc<Extractor>,
     resolved_sender: mpsc::Sender<(u64, Result<Media, String>)>,
     resolved: mpsc::Receiver<(u64, Result<Media, String>)>,
+    pengu_sender: mpsc::Sender<(u64, Result<Vec<pengu::Stream>, String>)>,
+    pengu_streams: mpsc::Receiver<(u64, Result<Vec<pengu::Stream>, String>)>,
     next_token: u64,
     profiles: ProfileStore,
     /// Library and history of the profiles not in use.
@@ -353,6 +356,9 @@ struct Vortex {
     profile_screen: Option<ProfileScreen>,
     /// Deleted this session, so their saved data is cleared.
     removed_profiles: Vec<u32>,
+    /// The PenguPlay link being typed in Settings, and whether the last one was rejected.
+    pengu_input: String,
+    pengu_invalid: bool,
 }
 
 struct Playback {
@@ -365,6 +371,8 @@ struct Playback {
     resume: f64,
     /// Servers whose stream failed during this playback, skipped by Auto.
     failed: Vec<Server>,
+    /// PenguPlay's streams for this title, when PenguPlay is added and on.
+    pengu: Option<Load<Vec<pengu::Stream>>>,
 }
 
 enum Source {
@@ -408,6 +416,9 @@ struct Preferences {
     autoplay_next: bool,
     /// 0 is Auto; otherwise a 1-based index into [`Server::ALL`].
     server: usize,
+    /// The viewer's signed-in PenguPlay addon link; empty until added in Settings.
+    pengu_link: String,
+    pengu_enabled: bool,
 }
 
 impl Default for Preferences {
@@ -417,6 +428,8 @@ impl Default for Preferences {
             poster_size: PosterSize::Standard,
             autoplay_next: true,
             server: 0,
+            pengu_link: String::new(),
+            pengu_enabled: false,
         }
     }
 }
@@ -426,6 +439,11 @@ impl Preferences {
         self.server
             .checked_sub(1)
             .and_then(|index| Server::ALL.get(index).copied())
+    }
+
+    /// The PenguPlay link to use, or `None` while PenguPlay is off or not added.
+    fn pengu_manifest(&self) -> Option<String> {
+        (self.pengu_enabled && !self.pengu_link.is_empty()).then(|| self.pengu_link.clone())
     }
 }
 
@@ -459,6 +477,7 @@ impl Vortex {
             TextureOptions::LINEAR,
         );
         let (resolved_sender, resolved) = mpsc::channel();
+        let (pengu_sender, pengu_streams) = mpsc::channel();
         let mut app = Self {
             session_open: false,
             network: Network::new(&cc.egui_ctx),
@@ -530,12 +549,16 @@ impl Vortex {
             extractor: Arc::new(Extractor::default()),
             resolved_sender,
             resolved,
+            pengu_sender,
+            pengu_streams,
             next_token: 0,
             profiles: ProfileStore::default(),
             profile_data: HashMap::new(),
             profile: None,
             profile_screen: None,
             removed_profiles: Vec::new(),
+            pengu_input: String::new(),
+            pengu_invalid: false,
         };
         app.mpv = mpv::Mpv::new(cc);
         app.load_profiles(cc.storage);
@@ -927,6 +950,14 @@ impl Vortex {
                         detail.episodes.resolve(result);
                     }
                 }
+            }
+        }
+        while let Ok((token, result)) = self.pengu_streams.try_recv() {
+            if let Some(Some(streams)) = self.playback.as_mut().map(|playback| &mut playback.pengu)
+                && streams.accepts(token)
+            {
+                streams.resolve(result);
+                ctx.request_repaint();
             }
         }
         while let Ok((token, result)) = self.resolved.try_recv() {
@@ -2438,6 +2469,83 @@ impl Vortex {
                 .size(12.5)
                 .color(MUTED),
             );
+        });
+        let (pengu_input, pengu_invalid) = (&mut self.pengu_input, &mut self.pengu_invalid);
+        card(ui, "Sources", &mut |ui| {
+            ui.label(RichText::new("Where Vortex finds streams").size(13.0).color(MUTED));
+            ui.add_space(10.0);
+            ui.label(RichText::new("Vortex servers").font(semibold(15.0)));
+            ui.label(RichText::new("Built in · always on").size(13.0).color(MUTED));
+            ui.add_space(14.0);
+            let configured = !preferences.pengu_link.is_empty();
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(pengu::NAME).font(semibold(15.0)));
+                    let status = if !configured {
+                        "Disabled · add your PenguPlay link to enable"
+                    } else if preferences.pengu_enabled {
+                        "Enabled · streams show as a separate group in Sources"
+                    } else {
+                        "Off · your link is saved"
+                    };
+                    ui.label(RichText::new(status).size(13.0).color(MUTED));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_enabled_ui(configured, |ui| {
+                        ui.checkbox(&mut preferences.pengu_enabled, "");
+                    });
+                });
+            });
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(if configured {
+                    "Saved. Your link is hidden for privacy."
+                } else {
+                    "Sign in to PenguPlay, copy your personal addon link (it ends in                      manifest.json) and paste it here. Without a signed-in link PenguPlay                      only returns a \"You must sign in\" stream."
+                })
+                .size(12.5)
+                .color(MUTED),
+            );
+            ui.add_space(8.0);
+            if !configured {
+                let response = ui.add(
+                    TextEdit::singleline(pengu_input)
+                        .hint_text("PenguPlay addon link")
+                        .password(true)
+                        .desired_width(ui.available_width().min(520.0)),
+                );
+                if response.changed() {
+                    *pengu_invalid = false;
+                }
+                if *pengu_invalid {
+                    ui.label(
+                        RichText::new("That isn't a pengu.uk link")
+                            .size(12.5)
+                            .color(Color32::from_rgb(0xF2, 0x6D, 0x6D)),
+                    );
+                }
+            }
+            ui.horizontal(|ui| {
+                if !configured
+                    && ui.add_enabled(!pengu_input.trim().is_empty(), Button::new("Save link")).clicked()
+                {
+                    match pengu::normalize_link(pengu_input) {
+                        Some(link) => {
+                            preferences.pengu_link = link;
+                            preferences.pengu_enabled = true;
+                            pengu_input.clear();
+                        }
+                        None => *pengu_invalid = true,
+                    }
+                }
+                if ui.button("Open pengu.uk").clicked() {
+                    ui.ctx().open_url(OpenUrl::new_tab(pengu::WEBSITE_URL));
+                }
+                if configured && ui.button("Remove link").clicked() {
+                    preferences.pengu_link.clear();
+                    preferences.pengu_enabled = false;
+                }
+            });
         });
         card(ui, "Appearance", &mut |ui| {
             ui.checkbox(
@@ -4031,9 +4139,28 @@ impl Vortex {
             error: None,
             resume,
             failed: Vec::new(),
+            pengu: None,
         });
         self.find_stream(ctx);
+        self.load_pengu(ctx);
         ctx.request_repaint();
+    }
+
+    /// Fetches PenguPlay's streams for the Sources panel, when PenguPlay is added and on.
+    fn load_pengu(&mut self, ctx: &Context) {
+        let Some(manifest) = self.preferences.pengu_manifest() else {
+            return;
+        };
+        let token = self.token();
+        let Some(playback) = &mut self.playback else {
+            return;
+        };
+        playback.pengu = Some(Load::Loading(token));
+        let (target, sender, ctx) = (playback.target, self.pengu_sender.clone(), ctx.clone());
+        thread::spawn(move || {
+            let _ = sender.send((token, pengu::streams(&manifest, target)));
+            ctx.request_repaint();
+        });
     }
 
     /// Looks for an ad-free stream for the current playback on a worker thread.
@@ -4055,8 +4182,20 @@ impl Vortex {
             ctx.clone(),
         );
         let (target, failed) = (playback.target, playback.failed.clone());
+        // Like the app: when no Vortex server has a stream, PenguPlay (if added) is tried next.
+        let pengu = self
+            .preferences
+            .pengu_manifest()
+            .filter(|_| chosen.is_none() && !failed.contains(&Server::Pengu));
         thread::spawn(move || {
-            let result = extractor.resolve(target, chosen, &failed);
+            let result = extractor.resolve(target, chosen, &failed).or_else(|error| {
+                let Some(manifest) = pengu else {
+                    return Err(error);
+                };
+                pengu::streams(&manifest, target)
+                    .map(|streams| streams[0].media.clone())
+                    .map_err(|_| error)
+            });
             let _ = sender.send((token, result));
             ctx.request_repaint();
         });
