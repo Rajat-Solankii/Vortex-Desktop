@@ -78,7 +78,7 @@ impl Account {
 
     pub fn show(&mut self, ui: &mut Ui, data: impl FnOnce() -> Value) -> Option<Value> {
         let busy = self.pending.is_some();
-        ui.label(crate::style::label("Vortex account", 21.0));
+        // The settings page gives this panel its "Vortex account" heading.
         if self.token.is_some() {
             ui.label(&self.email);
             if self.verified {
