@@ -240,6 +240,62 @@ impl Provider {
     }
 }
 
+/// Merges a service's regional and add-on listings under one brand, as the website does.
+fn normalize_providers(providers: Vec<Provider>) -> Vec<Provider> {
+    let mut seen = std::collections::HashSet::new();
+    providers
+        .into_iter()
+        .filter(|provider| provider.logo_path.is_some())
+        .filter_map(|mut provider| {
+            let (key, name) = provider_brand(provider.provider_id, &provider.provider_name);
+            if let Some(name) = name {
+                provider.provider_name = name.to_owned();
+            }
+            seen.insert(key).then_some(provider)
+        })
+        .collect()
+}
+
+fn provider_brand(id: u32, name: &str) -> (String, Option<&'static str>) {
+    let alias = match id {
+        8 | 1796 => Some(("netflix", "Netflix")),
+        9 | 10 | 119 | 2100 => Some(("prime-video", "Prime Video")),
+        2 | 350 | 4751 => Some(("apple-tv", "Apple TV+")),
+        15 => Some(("hulu", "Hulu")),
+        337 => Some(("disney-plus", "Disney+")),
+        384 | 1899 => Some(("max", "Max")),
+        531 | 582 | 1853 | 2303 => Some(("paramount", "Paramount+")),
+        386 | 387 => Some(("peacock", "Peacock")),
+        283 => Some(("crunchyroll", "Crunchyroll")),
+        258 => Some(("fubotv", "fuboTV")),
+        192 => Some(("youtube", "YouTube")),
+        3 => Some(("google-play", "Google Play")),
+        _ => None,
+    };
+    if let Some((key, name)) = alias {
+        return (key.to_owned(), Some(name));
+    }
+    let mut cleaned = name.to_lowercase();
+    for phrase in [
+        "standard with ads",
+        "free with ads",
+        "with ads",
+        "amazon channel",
+        "apple tv channel",
+        "roku premium channel",
+        "store",
+    ] {
+        cleaned = cleaned.replace(phrase, "");
+    }
+    let cleaned = cleaned.replace('+', " plus ");
+    let key = cleaned
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    (if key.is_empty() { id.to_string() } else { key }, None)
+}
+
 #[derive(Deserialize)]
 struct ProviderList {
     results: Vec<Provider>,
@@ -271,46 +327,49 @@ impl Query {
     }
 }
 
+/// TMDB keywords the website filters out of every catalog.
+const WITHOUT_ADULT_KEYWORDS: &str = "12113,190370,181827,12053,155455,155456,155457,234333";
+
+/// A catalog query with the website's family-safe filters.
+pub fn safe(path: impl Into<String>) -> Query {
+    Query::new(path)
+        .with("include_adult", false)
+        .with("without_keywords", WITHOUT_ADULT_KEYWORDS)
+}
+
+fn drama(language: &str) -> Query {
+    safe("discover/tv")
+        .with("with_original_language", language)
+        .with("without_genres", "10763,10764,10767")
+        .with("sort_by", "popularity.desc")
+}
+
+/// The website's home rows, in its order.
 pub fn home_catalogs() -> Vec<(&'static str, Query)> {
-    let drama = |language| {
-        Query::new("discover/tv")
-            .with("with_original_language", language)
-            .with("without_genres", "10763,10764,10767")
-    };
     vec![
-        ("Trending Today", Query::new("trending/all/week")),
-        ("Popular Movies", Query::new("movie/popular")),
         (
-            "Bollywood Blockbusters",
-            Query::new("discover/movie").with("with_original_language", "hi|ta|te"),
+            "Trending anime",
+            anime_catalog().with("sort_by", "popularity.desc"),
         ),
-        ("Coming Soon", Query::new("movie/upcoming")),
-        ("Heart-Racing K-Dramas", drama("ko")),
-        ("Top Rated TV Shows", Query::new("tv/top_rated")),
-        ("Turkish Delights", drama("tr")),
-        ("Trending Anime", anime_catalog()),
-        ("Chinese Epics", drama("zh")),
-        ("Filipino Favorites", drama("tl")),
-        ("Popular TV Shows", Query::new("tv/popular")),
+        ("Trending today", safe("trending/all/week")),
+        ("Popular movies", safe("movie/popular")),
         (
-            "Hollywood",
-            Query::new("discover/movie").with("with_original_language", "en"),
+            "Bollywood blockbusters",
+            safe("discover/movie")
+                .with("with_original_language", "hi|ta|te")
+                .with("sort_by", "popularity.desc"),
         ),
-        (
-            "Cartoons",
-            Query::new("discover/tv").with("with_genres", "16,10751"),
-        ),
-        (
-            "Drama",
-            Query::new("discover/movie").with("with_genres", 18),
-        ),
-        ("Now Playing", Query::new("movie/now_playing")),
-        ("Top Rated Movies", Query::new("movie/top_rated")),
+        ("Coming soon", safe("movie/upcoming")),
+        ("K-dramas", drama("ko")),
+        ("Top rated TV shows", safe("tv/top_rated")),
+        ("Turkish series", drama("tr")),
+        ("Chinese series", drama("zh")),
+        ("Filipino favorites", drama("tl")),
     ]
 }
 
 pub fn anime_catalog() -> Query {
-    Query::new("discover/tv").with("with_keywords", 210024)
+    safe("discover/tv").with("with_keywords", 210024)
 }
 
 pub enum Job {
@@ -319,6 +378,8 @@ pub enum Job {
     Episodes(u64, u32, u32),
     Providers(u64),
     Related(u64, Kind, u32),
+    /// The title's transparent logo, as the website's hero shows it.
+    Logo(Kind, u32),
 }
 
 pub enum Reply {
@@ -327,6 +388,7 @@ pub enum Reply {
     Episodes(u64, Result<Vec<Episode>, String>),
     Providers(u64, Result<Vec<Provider>, String>),
     Related(u64, Result<Vec<Title>, String>),
+    Logo(Kind, u32, Option<String>),
 }
 
 pub struct Network {
@@ -450,17 +512,58 @@ fn execute(client: &Result<Client, String>, job: Job) -> Reply {
                 client,
                 Query::new("watch/providers/movie").with("watch_region", "US"),
             )
-            .map(|data| {
-                data.results
-                    .into_iter()
-                    .filter(|provider| provider.logo_path.is_some())
-                    .collect()
-            }),
+            .map(|data| normalize_providers(data.results)),
         ),
         Job::Related(token, kind, title_id) => {
             Reply::Related(token, related_titles(client, kind, title_id))
         }
+        Job::Logo(kind, id) => Reply::Logo(kind, id, title_logo(client, kind, id)),
     }
+}
+
+#[derive(Deserialize)]
+struct Images {
+    #[serde(default)]
+    logos: Vec<Logo>,
+}
+
+#[derive(Deserialize)]
+struct Logo {
+    file_path: String,
+    iso_639_1: Option<String>,
+}
+
+fn title_logo(client: &Result<Client, String>, kind: Kind, id: u32) -> Option<String> {
+    let images: Images = request(
+        client,
+        Query::new(format!("{}/{id}/images", kind.path()))
+            .with("include_image_language", "en,null"),
+    )
+    .ok()?;
+    pick_logo(&images.logos).and_then(|path| image_url(Some(&path), "w500"))
+}
+
+/// Prefers a transparent English logo, as the website does. The image server also renders SVG
+/// logos as PNG, which is what an image decoder needs.
+fn pick_logo(logos: &[Logo]) -> Option<String> {
+    let transparent: Vec<_> = logos
+        .iter()
+        .filter(|logo| {
+            let path = logo.file_path.to_ascii_lowercase();
+            !path.is_empty() && !path.ends_with(".jpg") && !path.ends_with(".jpeg")
+        })
+        .collect();
+    let english = |logo: &&&Logo| logo.iso_639_1.as_deref() == Some("en");
+    let pick = transparent
+        .iter()
+        .filter(english)
+        .find(|logo| !logo.file_path.ends_with(".svg"))
+        .or_else(|| transparent.iter().find(english))
+        .or_else(|| transparent.first())?;
+    Some(match pick.file_path.strip_suffix(".svg") {
+        Some(stem) => format!("{stem}.png"),
+        None => pick.file_path.clone(),
+    })
 }
 
 fn load_image(client: &Result<Client, String>, url: String) -> (String, Option<egui::ColorImage>) {
@@ -585,7 +688,44 @@ fn resolve_endpoint(catalog_url: Option<&str>, api_host: Option<&str>) -> Option
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_endpoint;
+    use super::{Logo, Provider, normalize_providers, pick_logo, resolve_endpoint};
+
+    #[test]
+    fn merges_provider_listings_by_brand() {
+        let provider = |id, name: &str| Provider {
+            provider_id: id,
+            provider_name: name.to_owned(),
+            logo_path: Some("/logo.jpg".to_owned()),
+        };
+        let merged = normalize_providers(vec![
+            provider(9, "Amazon Prime Video"),
+            provider(119, "Amazon Prime Video"),
+            provider(1796, "Netflix Standard with Ads"),
+            provider(8, "Netflix"),
+            provider(5000, "Shudder"),
+            provider(5001, "Shudder Amazon Channel"),
+        ]);
+        let names: Vec<_> = merged.iter().map(|p| p.provider_name.as_str()).collect();
+        assert_eq!(names, ["Prime Video", "Netflix", "Shudder"]);
+    }
+
+    #[test]
+    fn picks_transparent_english_logos_like_the_website() {
+        let logo = |path: &str, language: Option<&str>| Logo {
+            file_path: path.to_owned(),
+            iso_639_1: language.map(str::to_owned),
+        };
+        let logos = [
+            logo("/flat.jpg", Some("en")),
+            logo("/french.png", Some("fr")),
+            logo("/vector.svg", Some("en")),
+            logo("/english.png", Some("en")),
+        ];
+        assert_eq!(pick_logo(&logos).as_deref(), Some("/english.png"));
+        assert_eq!(pick_logo(&logos[..3]).as_deref(), Some("/vector.png"));
+        assert_eq!(pick_logo(&logos[..2]).as_deref(), Some("/french.png"));
+        assert_eq!(pick_logo(&logos[..1]), None);
+    }
 
     #[test]
     fn catalog_endpoint_accepts_the_app_api_host() {

@@ -4,9 +4,15 @@
 
 A native Rust desktop app based on the streaming catalog of the Vortex website. It uses egui/eframe for Windows, Linux (X11 and Wayland), and macOS (Apple silicon and Intel).
 
-The website-inspired layout uses Geist, a black top navigation bar, full-width featured artwork, and cyan-accented poster rows. Use the top bar to browse Anime, Movies, TV Shows, and Genres. Open the Search panel with Ctrl+K on Windows/Linux or ⌘K on macOS. Submitted searches and searches used to open a result appear in local Recent Searches.
+The app follows the Vortex website's design: the same `#0f0f14` page, Plus Jakarta Sans, white primary buttons, and a floating glass navigation bar with Home, Movies, TV Shows, Anime, Dramas and Genres, plus Search, Library and Settings. In a narrow window the links move into a **Browse** menu with every catalog. Open Search with Ctrl+K on Windows/Linux, ⌘K on macOS, or `/`. Browsing needs no account.
 
-Home, category browsing, search, title details, and episode lists use the Vortex catalog API, the same `/api/tmdb` backend as the Vortex app and website. Library saves to the current desktop installation. Settings controls carousel autoplay, poster size, and playback. Watch plays inside the title page, with a server selector above the player. TV pages have season controls and a separately scrolling episode grid. Title pages show cast, trailers, and recommendations when available. Opening an upcoming title shows a Coming Soon dialog with its release date when known. The Linux player uses X11 or XWayland. Provider catalogs show US availability.
+- **Home** has the website's hero: trending titles with their transparent title logos, **View details** and **Play now**, rotating every 8 seconds. Below it come Continue watching, Streaming hubs, Trending anime, Trending today, Popular movies, Bollywood blockbusters, Coming soon, K-dramas, Top rated TV shows, Turkish series, Chinese series and Filipino favorites, each with **View all**.
+- **Catalog pages** (Movies, TV Shows, Anime, Dramas, Hollywood, Bollywood, K-Drama, Cartoons & Kids, genres and streaming hubs) sort by Popular, Top rated or Newest.
+- **Title pages** show the logo, genres, year, rating and runtime or seasons over the artwork, with Play (or Resume) and Add to library. Series list their seasons and episodes. Trailers and clips, cast and recommendations follow. The player opens below the hero, with a server selector.
+- **Search** searches as you type, with popular and recent searches. **Library** has your watchlist and watch history. **Settings** holds playback and appearance options and the optional Vortex account.
+- The footer links every catalog and opens the website's DMCA, terms and privacy pages. Set `VORTEX_SITE_URL` (at build time or launch) to point those links at another copy of the website.
+
+Everything uses the Vortex catalog API, the same `/api/tmdb` backend as the Vortex app and website. Library and history are saved on this computer. Chinese, Japanese and Korean titles use an installed system font. The Linux player uses X11 or XWayland. Streaming hubs show US availability.
 
 ### Ad-free playback
 
@@ -45,7 +51,7 @@ The player says so when codecs are missing.
 Set the catalog backend in your shell, then run from the desktop project directory. Use either the same `VORTEX_API_HOST` as the Vortex app (for example `https://your-vortex-host`, which becomes `https://your-vortex-host/api/tmdb`), or `VORTEX_CATALOG_API_URL` with the full HTTPS endpoint. Cargo embeds the value at compile time, so the app does not need it at runtime. A value set when the app launches overrides the built-in one.
 
 ```sh
-cargo run --locked
+VORTEX_API_HOST=https://your-vortex-host cargo run --locked
 ```
 
 ## Build release packages
@@ -56,7 +62,7 @@ Run the build script from the project directory. On Windows, use Git Bash with t
 bash scripts/build-desktop.sh
 ```
 
-The script runs the Rust tests with the locked dependencies, builds the release, and saves a `.tar.gz` archive under `target/packages`. The archive includes the executable or macOS `Vortex.app`, the GPL license, and the Geist license. macOS app bundles are ad hoc signed.
+The script runs the Rust tests with the locked dependencies, builds the release, and saves a `.tar.gz` archive under `target/packages`. The archive includes the executable or macOS `Vortex.app`, the GPL license, and the font and hls.js licenses. macOS app bundles are ad hoc signed.
 
 The [Desktop builds workflow](.github/workflows/desktop.yml) uses the same script on pushes to `main`. You can also start it manually on `main` from **Actions → Desktop builds → Run workflow**. The workflow builds Windows x64, Linux x64, macOS Apple silicon, and macOS Intel. Download the packages from the run’s **Artifacts** section. Builds from a public repository use a placeholder endpoint, so those packages cannot load the catalog. For a package with catalog access, build locally with `VORTEX_API_HOST` or `VORTEX_CATALOG_API_URL` set, or configure either one as an Actions secret in a private repository.
 
@@ -66,4 +72,4 @@ Set `VORTEX_ACCOUNT_API_URL` to the HTTPS account service URL ending in `/v1/acc
 
 ## Third-party attribution
 
-Vortex Desktop incorporates its app icon from Vortex Mobile, which is built on Nuvio Mobile. Its stream extraction is ported from Vortex Mobile's `VortexMediaExtractor`. The bundled Geist font is covered by the [SIL Open Font License](assets/geist-OFL.txt). The bundled [hls.js](https://github.com/video-dev/hls.js) 1.6.13 is covered by the [Apache License 2.0](assets/hls.js-LICENSE.txt).
+Vortex Desktop incorporates its app icon from Vortex Mobile, which is built on Nuvio Mobile. Its stream extraction is ported from Vortex Mobile's `VortexMediaExtractor`. The bundled Plus Jakarta Sans font is covered by the [SIL Open Font License](assets/PlusJakartaSans-OFL.txt). The bundled [hls.js](https://github.com/video-dev/hls.js) 1.6.13 is covered by the [Apache License 2.0](assets/hls.js-LICENSE.txt).

@@ -1,22 +1,54 @@
+//! The Vortex website's look: a near-black page, glass bars, white primary buttons and
+//! Plus Jakarta Sans.
+
 use eframe::egui::{self, *};
 
-pub const BACKGROUND: Color32 = Color32::BLACK;
-pub const PANEL: Color32 = Color32::from_rgb(10, 10, 12);
-pub const CARD: Color32 = Color32::from_rgb(16, 16, 19);
-pub const BORDER: Color32 = Color32::from_rgb(36, 36, 42);
-pub const TEXT: Color32 = Color32::WHITE;
+/// The page (`#0f0f14`).
+pub const BACKGROUND: Color32 = Color32::from_rgb(15, 15, 20);
+/// Raised surfaces such as header cards (`#16161d`).
+pub const PANEL: Color32 = Color32::from_rgb(22, 22, 29);
+/// Posters and tiles before their artwork arrives.
+pub const CARD: Color32 = Color32::from_rgb(26, 26, 34);
+/// Hovered surfaces (`#1e1e28`).
+pub const HOVER: Color32 = Color32::from_rgb(30, 30, 40);
+/// The footer (`#121218`).
+pub const FOOTER: Color32 = Color32::from_rgb(18, 18, 24);
+/// Hairlines: white at 10% over the page.
+pub const BORDER: Color32 = Color32::from_rgb(39, 39, 44);
+/// Body text (`#f4f4f6`).
+pub const TEXT: Color32 = Color32::from_rgb(244, 244, 246);
+/// Secondary text (`#9ca3af`).
 pub const MUTED: Color32 = Color32::from_rgb(156, 163, 175);
+/// Metadata text (`#d1d5db`).
 pub const SOFT_TEXT: Color32 = Color32::from_rgb(209, 213, 219);
-pub const VIOLET: Color32 = Color32::from_rgb(124, 77, 255);
-pub const LAVENDER: Color32 = Color32::from_rgb(193, 169, 255);
-pub const CYAN: Color32 = Color32::from_rgb(0, 176, 255);
+/// Text on white buttons.
+pub const INK: Color32 = Color32::from_rgb(15, 15, 20);
+/// The floating navigation bar: rgba(20, 20, 27, 0.82).
+pub const GLASS: Color32 = Color32::from_rgba_premultiplied(16, 16, 22, 209);
+/// Secondary buttons: white at 10%.
+pub const SECONDARY: Color32 = Color32::from_rgba_premultiplied(26, 26, 26, 26);
+pub const SECONDARY_HOVER: Color32 = Color32::from_rgba_premultiplied(41, 41, 41, 41);
+
+const REGULAR: &str = "Plus Jakarta Sans";
+const MEDIUM: &str = "Plus Jakarta Sans Medium";
+const SEMIBOLD: &str = "Plus Jakarta Sans SemiBold";
+const BOLD: &str = "Plus Jakarta Sans Bold";
+const EXTRABOLD: &str = "Plus Jakarta Sans ExtraBold";
+
+pub fn medium(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(MEDIUM.into()))
+}
+
+pub fn semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(SEMIBOLD.into()))
+}
 
 pub fn strong(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("Geist Bold".into()))
+    FontId::new(size, FontFamily::Name(BOLD.into()))
 }
 
 pub fn display(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("Geist Black".into()))
+    FontId::new(size, FontFamily::Name(EXTRABOLD.into()))
 }
 
 pub fn label(text: impl Into<String>, size: f32) -> RichText {
@@ -29,30 +61,48 @@ pub fn muted(text: impl Into<String>) -> RichText {
 
 pub fn setup(ctx: &Context) {
     let mut fonts = FontDefinitions::default();
-    fonts.font_data.insert(
-        "Geist Regular".into(),
-        FontData::from_static(include_bytes!("../assets/geist_regular.ttf")).into(),
-    );
-    fonts.font_data.insert(
-        "Geist Bold".into(),
-        FontData::from_static(include_bytes!("../assets/geist_bold.ttf")).into(),
-    );
-    fonts.font_data.insert(
-        "Geist Black".into(),
-        FontData::from_static(include_bytes!("../assets/geist_black.ttf")).into(),
-    );
+    for (name, bytes) in [
+        (
+            REGULAR,
+            &include_bytes!("../assets/PlusJakartaSans-Regular.ttf")[..],
+        ),
+        (
+            MEDIUM,
+            &include_bytes!("../assets/PlusJakartaSans-Medium.ttf")[..],
+        ),
+        (
+            SEMIBOLD,
+            &include_bytes!("../assets/PlusJakartaSans-SemiBold.ttf")[..],
+        ),
+        (
+            BOLD,
+            &include_bytes!("../assets/PlusJakartaSans-Bold.ttf")[..],
+        ),
+        (
+            EXTRABOLD,
+            &include_bytes!("../assets/PlusJakartaSans-ExtraBold.ttf")[..],
+        ),
+    ] {
+        fonts
+            .font_data
+            .insert(name.into(), FontData::from_static(bytes).into());
+    }
     let proportional = fonts.families.entry(FontFamily::Proportional).or_default();
-    proportional.insert(0, "Geist Regular".into());
-    let mut bold = proportional.clone();
-    let mut black = proportional.clone();
-    bold[0] = "Geist Bold".into();
-    black[0] = "Geist Black".into();
-    fonts
-        .families
-        .insert(FontFamily::Name("Geist Bold".into()), bold);
-    fonts
-        .families
-        .insert(FontFamily::Name("Geist Black".into()), black);
+    proportional.insert(0, REGULAR.into());
+    let fallback = proportional.clone();
+    for name in [MEDIUM, SEMIBOLD, BOLD, EXTRABOLD] {
+        let mut family = fallback.clone();
+        family[0] = name.into();
+        fonts.families.insert(FontFamily::Name(name.into()), family);
+    }
+    if let Some(bytes) = system_cjk_font() {
+        fonts
+            .font_data
+            .insert("System CJK".into(), FontData::from_owned(bytes).into());
+        for family in fonts.families.values_mut() {
+            family.push("System CJK".into());
+        }
+    }
     ctx.set_fonts(fonts);
 
     let mut style = Style {
@@ -61,79 +111,148 @@ pub fn setup(ctx: &Context) {
     };
     style.visuals.panel_fill = BACKGROUND;
     style.visuals.window_fill = PANEL;
-    style.visuals.extreme_bg_color = CARD;
-    style.visuals.override_text_color = Some(TEXT);
-    style.visuals.selection.bg_fill = Color32::from_rgb(59, 39, 106);
-    style.visuals.selection.stroke = Stroke::new(1.0_f32, LAVENDER);
+    style.visuals.window_stroke = Stroke::new(1.0_f32, BORDER);
+    style.visuals.window_corner_radius = CornerRadius::same(16);
+    style.visuals.menu_corner_radius = CornerRadius::same(12);
+    // Text fields: the page colour with a faint outline, as the website's inputs.
+    style.visuals.extreme_bg_color = BACKGROUND;
+    style.visuals.text_edit_bg_color = Some(BACKGROUND);
+    style.visuals.faint_bg_color = PANEL;
+    style.visuals.override_text_color = None;
+    style.visuals.weak_text_color = Some(MUTED);
+    style.visuals.hyperlink_color = TEXT;
+    style.visuals.selection.bg_fill = Color32::from_rgb(64, 64, 74);
+    style.visuals.selection.stroke = Stroke::new(1.0_f32, TEXT);
     for widget in [
+        &mut style.visuals.widgets.noninteractive,
         &mut style.visuals.widgets.inactive,
         &mut style.visuals.widgets.hovered,
         &mut style.visuals.widgets.active,
+        &mut style.visuals.widgets.open,
     ] {
-        widget.corner_radius = CornerRadius::same(8);
-        widget.bg_stroke = Stroke::new(1.0_f32, BORDER);
+        widget.corner_radius = CornerRadius::same(12);
+        widget.bg_stroke = Stroke::NONE;
         widget.fg_stroke = Stroke::new(1.0_f32, TEXT);
+        widget.expansion = 0.0;
     }
-    style.visuals.widgets.inactive.weak_bg_fill = CARD;
-    style.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(48, 39, 70);
-    style.visuals.widgets.active.weak_bg_fill = Color32::from_rgb(65, 47, 105);
+    style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_white_alpha(22));
+    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_white_alpha(60));
+    style.visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, Color32::from_white_alpha(140));
+    style.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
+    style.visuals.widgets.inactive.weak_bg_fill = SECONDARY;
+    style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(55, 55, 62);
+    style.visuals.widgets.hovered.weak_bg_fill = SECONDARY_HOVER;
+    style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(80, 80, 88);
+    style.visuals.widgets.active.weak_bg_fill = Color32::from_white_alpha(56);
+    style.visuals.widgets.active.bg_fill = TEXT;
+    style.visuals.widgets.open.weak_bg_fill = SECONDARY_HOVER;
     style.spacing.item_spacing = vec2(10.0, 9.0);
-    style.spacing.button_padding = vec2(12.0, 7.0);
+    style.spacing.button_padding = vec2(14.0, 8.0);
     style.spacing.interact_size.y = 34.0;
     style.spacing.scroll.bar_width = 7.0;
     style.spacing.scroll.floating_width = 7.0;
-    style.spacing.scroll.dormant_handle_opacity = 0.72;
+    style.spacing.scroll.dormant_handle_opacity = 0.6;
+    style.text_styles.insert(TextStyle::Button, medium(14.0));
+    style
+        .text_styles
+        .insert(TextStyle::Body, FontId::proportional(14.0));
     ctx.set_style(style);
 }
 
+/// A font for Chinese, Japanese and Korean titles from the system, where one is installed;
+/// the website gets these from the browser's fonts.
+fn system_cjk_font() -> Option<Vec<u8>> {
+    const CANDIDATES: &[&str] = &[
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        "C:\\Windows\\Fonts\\msyh.ttc",
+        "C:\\Windows\\Fonts\\YuGothM.ttc",
+        "C:\\Windows\\Fonts\\malgun.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+        "/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf",
+        "/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc",
+    ];
+    CANDIDATES.iter().find_map(|path| std::fs::read(path).ok())
+}
+
+/// The website's large call-to-action button: white with dark text, or translucent white.
 pub fn button(ui: &mut Ui, text: &str, primary: bool) -> Response {
-    let glow = primary.then(|| ui.painter().add(Shape::Noop));
+    sized_button(ui, text, primary, vec2(0.0, 46.0), 16.0)
+}
+
+pub fn sized_button(ui: &mut Ui, text: &str, primary: bool, size: Vec2, font: f32) -> Response {
+    let text = RichText::new(text)
+        .font(semibold(font))
+        .color(if primary { INK } else { TEXT });
     let response = ui.add(
-        Button::new(label(text, 15.0))
-            .min_size(vec2(134.0, 43.0))
-            .corner_radius(24)
-            .fill(if primary {
-                VIOLET
-            } else {
-                Color32::from_white_alpha(45)
-            })
+        Button::new(text)
+            .min_size(size)
+            .corner_radius(12)
+            .fill(if primary { TEXT } else { SECONDARY })
             .stroke(Stroke::NONE),
     );
-    if let Some(glow) = glow {
-        ui.painter().set(
-            glow,
-            egui::epaint::RectShape::filled(
-                response.rect.expand(3.0),
-                27,
-                VIOLET.gamma_multiply(if response.hovered() { 0.59 } else { 0.39 }),
-            )
-            .with_blur_width(18.0),
+    if response.hovered() {
+        ui.painter().rect_filled(
+            response.rect,
+            12,
+            if primary {
+                Color32::from_black_alpha(18)
+            } else {
+                Color32::from_white_alpha(10)
+            },
         );
     }
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// A rounded pill: white when active, translucent otherwise.
+pub fn pill(ui: &mut Ui, text: &str, active: bool, height: f32, font: f32) -> Response {
+    let text = RichText::new(text)
+        .font(if active { semibold(font) } else { medium(font) })
+        .color(if active { INK } else { SOFT_TEXT });
+    ui.add(
+        Button::new(text)
+            .min_size(vec2(0.0, height))
+            .corner_radius(CornerRadius::same((height / 2.0) as u8))
+            .fill(if active { TEXT } else { SECONDARY })
+            .stroke(Stroke::NONE),
+    )
+    .on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Horizontal page padding, matching the website's `px-4 sm:px-6 lg:px-10`.
 pub fn gutter(width: f32) -> i8 {
-    if width >= 1280.0 {
-        64
-    } else if width >= 1000.0 {
+    if width >= 1000.0 {
         40
-    } else {
+    } else if width >= 640.0 {
         24
+    } else {
+        16
     }
 }
 
-pub fn section_heading(ui: &mut Ui, text: &str, size: f32, accent: Color32) {
-    ui.horizontal(|ui| {
-        let height = size.clamp(22.0, 32.0);
-        let (bar, _) = ui.allocate_exact_size(vec2(6.0, height), Sense::hover());
-        ui.painter().add(
-            egui::epaint::RectShape::filled(bar.expand(2.0), 4, accent.gamma_multiply(0.45))
-                .with_blur_width(8.0),
-        );
-        ui.painter().rect_filled(bar, 3, accent);
-        ui.label(label(text, size));
-    });
+pub fn section_heading(ui: &mut Ui, text: &str, size: f32) {
+    ui.label(
+        RichText::new(text)
+            .font(strong(size))
+            .color(TEXT)
+            .extra_letter_spacing(-0.3),
+    );
+}
+
+/// A rounded `#16161d` card, as used for page headers and panels.
+pub fn surface(radius: u8, padding: i8) -> Frame {
+    Frame::new()
+        .fill(PANEL)
+        .stroke(Stroke::new(1.0_f32, Color32::from_white_alpha(10)))
+        .corner_radius(radius)
+        .inner_margin(padding)
 }
 
 pub fn cover(painter: &Painter, rect: Rect, image: &TextureHandle, radius: u8) {
@@ -151,6 +270,7 @@ pub fn cover(painter: &Painter, rect: Rect, image: &TextureHandle, radius: u8) {
     );
 }
 
+/// A vertical or horizontal gradient: colors run clockwise from the top-left corner.
 pub fn fade(painter: &Painter, rect: Rect, colors: [Color32; 4]) {
     let mut mesh = egui::Mesh::default();
     for (pos, color) in [
@@ -169,32 +289,89 @@ pub fn fade(painter: &Painter, rect: Rect, colors: [Color32; 4]) {
     painter.add(Shape::mesh(mesh));
 }
 
+fn page_alpha(alpha: f32) -> Color32 {
+    let [r, g, b, _] = BACKGROUND.to_array();
+    Color32::from_rgba_unmultiplied(r, g, b, (alpha * 255.0) as u8)
+}
+
+/// The website hero's artwork treatment: dimmed artwork that fades into the page at the bottom.
 pub fn backdrop(painter: &Painter, rect: Rect, art: Option<&TextureHandle>) {
     painter.rect_filled(rect, 0, BACKGROUND);
     if let Some(art) = art {
         cover(painter, rect, art, 0);
     }
-    let center = rect.center().x;
-    let shade = Color32::from_black_alpha(200);
+    painter.rect_filled(rect, 0, Color32::from_black_alpha(56));
+    let split = rect.top() + rect.height() * 0.45;
     fade(
         painter,
-        Rect::from_min_max(rect.min, pos2(center, rect.bottom())),
-        [BACKGROUND, shade, shade, BACKGROUND],
-    );
-    fade(
-        painter,
-        Rect::from_min_max(pos2(center, rect.top()), rect.max),
-        [shade, Color32::TRANSPARENT, Color32::TRANSPARENT, shade],
-    );
-    let bottom = Rect::from_min_max(pos2(rect.left(), rect.center().y), rect.max);
-    fade(
-        painter,
-        bottom,
+        Rect::from_min_max(rect.min, pos2(rect.right(), split)),
         [
-            Color32::TRANSPARENT,
-            Color32::TRANSPARENT,
-            BACKGROUND,
-            BACKGROUND,
+            page_alpha(0.55),
+            page_alpha(0.55),
+            page_alpha(0.1),
+            page_alpha(0.1),
         ],
     );
+    fade(
+        painter,
+        Rect::from_min_max(pos2(rect.left(), split), rect.max),
+        [page_alpha(0.1), page_alpha(0.1), BACKGROUND, BACKGROUND],
+    );
+}
+
+/// A round translucent button with a chevron, like the website's carousel arrows.
+pub fn round_arrow(ui: &mut Ui, size: f32, left: bool, enabled: bool, hint: &str) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, hint));
+    let hovered = enabled && (response.hovered() || response.has_focus());
+    let painter = ui.painter();
+    painter.circle(
+        rect.center(),
+        size / 2.0,
+        if hovered { SECONDARY_HOVER } else { SECONDARY },
+        Stroke::new(1.0_f32, Color32::from_white_alpha(14)),
+    );
+    chevron(
+        painter,
+        rect.center(),
+        size * 0.13,
+        left,
+        if enabled {
+            TEXT
+        } else {
+            Color32::from_white_alpha(70)
+        },
+    );
+    enabled
+        && response
+            .on_hover_text(hint)
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .clicked()
+}
+
+pub fn chevron(painter: &Painter, center: Pos2, size: f32, left: bool, color: Color32) {
+    let direction = if left { 1.0 } else { -1.0 };
+    let stroke = Stroke::new(1.8_f32, color);
+    let tip = center - vec2(direction * size * 0.6, 0.0);
+    painter.line_segment(
+        [tip, tip + vec2(direction * size * 1.2, -size * 1.2)],
+        stroke,
+    );
+    painter.line_segment(
+        [tip, tip + vec2(direction * size * 1.2, size * 1.2)],
+        stroke,
+    );
+}
+
+/// A filled play triangle centred in `rect`.
+pub fn play_icon(painter: &Painter, center: Pos2, size: f32, color: Color32) {
+    painter.add(Shape::convex_polygon(
+        vec![
+            center + vec2(-size * 0.42, -size * 0.55),
+            center + vec2(size * 0.58, 0.0),
+            center + vec2(-size * 0.42, size * 0.55),
+        ],
+        color,
+        Stroke::NONE,
+    ));
 }
