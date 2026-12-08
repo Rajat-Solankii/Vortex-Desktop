@@ -11,8 +11,6 @@ pub const PANEL: Color32 = Color32::from_rgb(22, 22, 29);
 pub const CARD: Color32 = Color32::from_rgb(26, 26, 34);
 /// Hovered surfaces (`#1e1e28`).
 pub const HOVER: Color32 = Color32::from_rgb(30, 30, 40);
-/// The footer (`#121218`).
-pub const FOOTER: Color32 = Color32::from_rgb(18, 18, 24);
 /// Hairlines: white at 10% over the page.
 pub const BORDER: Color32 = Color32::from_rgb(39, 39, 44);
 /// Body text (`#f4f4f6`).
@@ -29,8 +27,6 @@ pub const ACCENT: Color32 = Color32::from_rgb(0xF5, 0xF5, 0xF5);
 pub const ON_ACCENT: Color32 = Color32::from_rgb(0x11, 0x11, 0x11);
 /// Text on white buttons.
 pub const INK: Color32 = Color32::from_rgb(15, 15, 20);
-/// The floating navigation bar: rgba(20, 20, 27, 0.82).
-pub const GLASS: Color32 = Color32::from_rgba_premultiplied(16, 16, 22, 209);
 /// Secondary buttons: white at 10%.
 pub const SECONDARY: Color32 = Color32::from_rgba_premultiplied(26, 26, 26, 26);
 pub const SECONDARY_HOVER: Color32 = Color32::from_rgba_premultiplied(41, 41, 41, 41);

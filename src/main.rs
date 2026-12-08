@@ -36,7 +36,24 @@ const HERO_INTERVAL: Duration = Duration::from_secs(8);
 const ICON: &[u8] = include_bytes!("../assets/vortex-icon.png");
 const LOGO: &[u8] = include_bytes!("../assets/vortex-logo-round.png");
 /// Height of the floating navigation bar, including its margin.
-const NAV_HEIGHT: f32 = 82.0;
+/// The catalog pages, offered as chips on the Search page.
+const BROWSE: [(Page, &str); 10] = [
+    (Page::Browse(Kind::Movie, 0), "Movies"),
+    (Page::Browse(Kind::Tv, 0), "TV Shows"),
+    (Page::Anime, "Anime"),
+    (Page::Hollywood, "Hollywood"),
+    (Page::Bollywood, "Bollywood"),
+    (Page::Dramas, "Dramas"),
+    (Page::KDrama, "K-Drama"),
+    (Page::Cartoons, "Cartoons & Kids"),
+    (Page::Genres, "Genres"),
+    (Page::Providers, "Providers"),
+];
+
+/// Space above page content, now that there is no top bar.
+const TOP_INSET: f32 = 8.0;
+/// Room left under scrolling pages for the floating tab bar.
+const TAB_BAR_CLEARANCE: f32 = 112.0;
 /// The website's sort options for catalog pages.
 const SORTS: [(&str, &str); 3] = [
     ("popularity.desc", "Popular"),
@@ -45,9 +62,18 @@ const SORTS: [(&str, &str); 3] = [
 ];
 
 fn main() -> eframe::Result {
+    // Debug builds can keep test runs apart from real profiles and history:
+    // `VORTEX_APP_ID=me.watchvortex.desktop.test` stores everything under that id instead.
+    #[cfg(debug_assertions)]
+    let app_id = std::env::var("VORTEX_APP_ID")
+        .ok()
+        .filter(|id| id.starts_with(APP_ID))
+        .unwrap_or_else(|| APP_ID.to_owned());
+    #[cfg(not(debug_assertions))]
+    let app_id = APP_ID;
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_app_id(APP_ID)
+            .with_app_id(app_id)
             .with_inner_size([1380.0, 890.0])
             .with_min_inner_size([360.0, 560.0])
             .with_icon(eframe::icon_data::from_png_bytes(ICON).expect("bundled Vortex icon")),
@@ -310,7 +336,6 @@ struct Vortex {
     /// Focus the search field once it is shown.
     focus_search: bool,
     /// Where the floating navigation bar was drawn, so the native player stays below it.
-    nav_rect: Option<Rect>,
     home: Vec<Rail>,
     hero: usize,
     hero_changed_at: Instant,
@@ -497,7 +522,6 @@ impl Vortex {
             page_history: Vec::new(),
             library_history: false,
             focus_search: false,
-            nav_rect: None,
             home: home_catalogs()
                 .into_iter()
                 .enumerate()
@@ -1032,11 +1056,18 @@ impl Vortex {
         }
     }
 
-    /// The website's floating glass navigation bar, centred above the page.
-    fn nav_bar(&mut self, ctx: &Context) {
-        let screen = ctx.content_rect();
-        let compact = screen.width() < 1180.0;
-        let narrow = screen.width() < 760.0;
+    /// Home, Search, Library and Settings show the tab bar; pages opened from them don't.
+    fn tab_bar_visible(&self) -> bool {
+        self.detail.is_none()
+            && matches!(
+                self.page,
+                Page::Home | Page::Search | Page::Library | Page::Settings
+            )
+    }
+
+    /// The app's floating tab bar: a glass pill at the bottom with Home, Search, Library and
+    /// the profile, the chosen tab in a soft capsule that slides between tabs.
+    fn tab_bar(&mut self, ctx: &Context) {
         let shortcut = ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::K))
             || (!ctx.wants_keyboard_input()
                 && !Popup::is_any_open(ctx)
@@ -1045,149 +1076,151 @@ impl Vortex {
             self.begin_search();
             self.focus_search = true;
         }
+        if !self.tab_bar_visible() {
+            return;
+        }
+        const TABS: [(Page, &str); 4] = [
+            (Page::Home, "Home"),
+            (Page::Search, "Search"),
+            (Page::Library, "Library"),
+            (Page::Settings, "Profile"),
+        ];
+        let screen = ctx.content_rect();
+        let width = (screen.width() - 56.0).min(400.0);
+        let height = 64.0;
+        let bar = Rect::from_min_size(
+            pos2(
+                screen.center().x - width / 2.0,
+                screen.bottom() - 16.0 - height,
+            ),
+            vec2(width, height),
+        );
+        let selected = TABS
+            .iter()
+            .position(|(page, _)| *page == self.page)
+            .unwrap_or(0);
         let mut next = None;
         let mut menu = None;
-        let page = self.page;
-        let response = Area::new(Id::new("navigation"))
+        Area::new(Id::new("tab bar"))
             .order(Order::Foreground)
-            .anchor(Align2::CENTER_TOP, vec2(0.0, 14.0))
+            .fixed_pos(bar.min)
             .show(ctx, |ui| {
-                Frame::new()
-                    .fill(GLASS)
-                    .stroke(Stroke::new(1.0_f32, Color32::from_white_alpha(26)))
-                    .corner_radius(18)
-                    .inner_margin(Margin {
-                        left: 18,
-                        right: 10,
-                        top: 9,
-                        bottom: 9,
-                    })
-                    .shadow(egui::epaint::Shadow {
-                        offset: [0, 10],
-                        blur: 30,
-                        spread: 0,
-                        color: Color32::from_black_alpha(90),
-                    })
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            if wordmark(ui, &self.logo, 23.0)
-                                .on_hover_text("Home")
-                                .clicked()
-                            {
-                                next = Some(Page::Home);
-                            }
-                            ui.add_space(if compact { 10.0 } else { 20.0 });
-                            if compact {
-                                ui.menu_button(
-                                    RichText::new("☰  Browse").font(medium(14.0)).color(TEXT),
-                                    |ui| {
-                                        ui.set_min_width(210.0);
-                                        for (target, name) in DRAWER {
-                                            let active = page_matches(page, target);
-                                            if ui
-                                                .add(
-                                                    Button::selectable(
-                                                        active,
-                                                        RichText::new(name).font(medium(15.0)),
-                                                    )
-                                                    .min_size(vec2(200.0, 34.0)),
-                                                )
-                                                .clicked()
-                                            {
-                                                next = Some(target);
-                                                ui.close();
-                                            }
-                                        }
-                                    },
-                                );
-                            } else {
-                                for (target, name) in NAV_LINKS {
-                                    if nav_link(ui, name, page_matches(page, target)) {
-                                        next = Some(target);
-                                    }
-                                }
-                            }
-                            ui.add_space(if compact { 8.0 } else { 20.0 });
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            let label = |text| (!narrow).then_some(text);
-                            if nav_action(ui, Icon::Search, label("Search"), page == Page::Search)
-                                .on_hover_text("Search (Ctrl+K or /)")
-                                .clicked()
-                            {
-                                next = Some(Page::Search);
-                            }
-                            if nav_action(
-                                ui,
-                                Icon::Bookmark,
-                                label("Library"),
-                                page == Page::Library,
-                            )
-                            .clicked()
-                            {
-                                next = Some(Page::Library);
-                            }
-                            if nav_action(ui, Icon::Gear, label("Settings"), true)
-                                .on_hover_text("Playback and appearance settings")
-                                .clicked()
-                            {
-                                next = Some(Page::Settings);
-                            }
-                            menu = self.profile_menu(ui);
-                        });
+                let (rect, _) = ui.allocate_exact_size(bar.size(), Sense::hover());
+                let painter = ui.painter();
+                // A soft shadow, then the glass (#1C1C1E at 82 %) with a light rim.
+                for (grow, alpha) in [(14.0, 10), (8.0, 18), (3.0, 30)] {
+                    painter.rect_filled(
+                        rect.translate(vec2(0.0, 6.0)).expand(grow),
+                        (height / 2.0 + grow) as u8,
+                        Color32::from_black_alpha(alpha),
+                    );
+                }
+                painter.rect_filled(
+                    rect,
+                    height / 2.0,
+                    Color32::from_rgba_unmultiplied(0x1C, 0x1C, 0x1E, 209),
+                );
+                painter.rect_stroke(
+                    rect,
+                    height / 2.0,
+                    Stroke::new(0.75_f32, Color32::from_white_alpha(40)),
+                    StrokeKind::Inside,
+                );
+                let track = rect.shrink(4.0);
+                let cell = track.width() / TABS.len() as f32;
+                let position = ui.ctx().animate_value_with_time(
+                    Id::new("tab bar position"),
+                    selected as f32,
+                    0.28,
+                );
+                let capsule = Rect::from_min_size(
+                    pos2(track.left() + cell * position, track.top()),
+                    vec2(cell, track.height()),
+                );
+                ui.painter().rect_filled(
+                    capsule,
+                    track.height() / 2.0,
+                    ACCENT.gamma_multiply(0.15),
+                );
+                for (index, (page, name)) in TABS.iter().enumerate() {
+                    let slot = Rect::from_min_size(
+                        pos2(track.left() + cell * index as f32, track.top()),
+                        vec2(cell, track.height()),
+                    );
+                    let active = index == selected;
+                    let response = ui
+                        .interact(slot, Id::new(("tab", index)), Sense::click())
+                        .on_hover_cursor(CursorIcon::PointingHand);
+                    response.widget_info(|| {
+                        WidgetInfo::selected(WidgetType::Button, true, active, *name)
                     });
-            })
-            .response;
-        self.nav_rect = Some(response.rect);
+                    let color = if active {
+                        ACCENT
+                    } else if response.hovered() {
+                        SOFT_TEXT
+                    } else {
+                        MUTED
+                    };
+                    let icon = pos2(slot.center().x, slot.top() + 21.0);
+                    let painter = ui.painter();
+                    match page {
+                        Page::Home => home_icon(painter, icon, 24.0, color),
+                        Page::Search => draw_icon(painter, Icon::Search, icon, 24.0, color),
+                        Page::Library => library_icon(painter, icon, 24.0, color),
+                        _ => self.profile_tab_icon(painter, icon, 26.0, active),
+                    }
+                    painter.text(
+                        pos2(slot.center().x, slot.bottom() - 7.0),
+                        Align2::CENTER_BOTTOM,
+                        *name,
+                        if active { strong(12.5) } else { medium(12.5) },
+                        color,
+                    );
+                    if *page == Page::Settings {
+                        // As in the app, the profile tab also switches profiles: from its
+                        // menu when it's already open, or by right-clicking it.
+                        if let Some(choice) = self.profile_menu(&response, active) {
+                            menu = Some(choice);
+                        }
+                        if response.clicked() && !active {
+                            next = Some(*page);
+                        }
+                    } else if response.clicked() {
+                        next = Some(*page);
+                    }
+                }
+            });
         if let Some(choice) = menu {
             self.profile_menu_action(choice);
             return;
         }
-        if let Some(page) = next {
-            if page == Page::Search {
+        match next {
+            Some(Page::Search) => {
                 self.begin_search();
                 self.focus_search = true;
-            } else if page == self.page && self.detail.is_none() {
-                // Already here.
-            } else {
-                self.navigate(page);
             }
+            Some(page) if page != self.page => self.navigate(page),
+            _ => {}
         }
     }
-}
 
-const NAV_LINKS: [(Page, &str); 6] = [
-    (Page::Home, "Home"),
-    (Page::Browse(Kind::Movie, 0), "Movies"),
-    (Page::Browse(Kind::Tv, 0), "TV Shows"),
-    (Page::Anime, "Anime"),
-    (Page::Dramas, "Dramas"),
-    (Page::Genres, "Genres"),
-];
-
-/// The website's navigation drawer, used when the window is narrow.
-const DRAWER: [(Page, &str); 14] = [
-    (Page::Home, "Home"),
-    (Page::Browse(Kind::Movie, 0), "Movies"),
-    (Page::Browse(Kind::Tv, 0), "TV Shows"),
-    (Page::Anime, "Anime"),
-    (Page::Hollywood, "Hollywood"),
-    (Page::Bollywood, "Bollywood"),
-    (Page::Dramas, "Dramas"),
-    (Page::KDrama, "K-Drama"),
-    (Page::Cartoons, "Cartoons & Kids"),
-    (Page::Genres, "Genres"),
-    (Page::Providers, "Providers"),
-    (Page::Search, "Search"),
-    (Page::Library, "Library"),
-    (Page::Settings, "Settings"),
-];
-
-fn page_matches(page: Page, link: Page) -> bool {
-    page == link
-        || link == Page::Genres && matches!(page, Page::Browse(_, 1..))
-        || link == Page::Dramas && page == Page::KDrama
-        || link == Page::Providers && matches!(page, Page::Provider(..))
+    /// The active profile's avatar for the Profile tab, ringed when the tab is chosen.
+    fn profile_tab_icon(&self, painter: &Painter, center: Pos2, size: f32, active: bool) {
+        let Some(profile) = self.active_profile() else {
+            return;
+        };
+        painter.circle_filled(center, size / 2.0, profile.color());
+        painter.text(
+            center,
+            Align2::CENTER_CENTER,
+            profile.initial(),
+            strong(size * 0.45),
+            Color32::WHITE,
+        );
+        if active {
+            painter.circle_stroke(center, size / 2.0 + 2.0, Stroke::new(1.5_f32, ACCENT));
+        }
+    }
 }
 
 /// "V", the round Vortex mark, then "rtex", as the website draws its name.
@@ -1232,69 +1265,68 @@ fn wordmark(ui: &mut Ui, logo: &TextureHandle, size: f32) -> Response {
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-fn nav_link(ui: &mut Ui, name: &str, active: bool) -> bool {
-    let text = RichText::new(name).font(medium(14.0)).color(if active {
-        INK
-    } else {
-        Color32::from_rgb(181, 181, 190)
-    });
-    let mut link = Button::new(text)
-        .min_size(vec2(0.0, 32.0))
-        .corner_radius(16)
-        .stroke(Stroke::NONE);
-    link = if active {
-        link.fill(TEXT)
-    } else {
-        link.frame_when_inactive(false)
-    };
-    ui.add(link)
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .clicked()
+/// Material's filled Home.
+fn home_icon(painter: &Painter, center: Pos2, size: f32, color: Color32) {
+    let h = size / 2.0;
+    painter.add(Shape::convex_polygon(
+        vec![
+            center + vec2(0.0, -h * 0.85),
+            center + vec2(h * 0.85, -h * 0.1),
+            center + vec2(-h * 0.85, -h * 0.1),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+    painter.rect_filled(
+        Rect::from_min_max(
+            center + vec2(-h * 0.62, -h * 0.15),
+            center + vec2(h * 0.62, h * 0.8),
+        ),
+        h * 0.08,
+        color,
+    );
+    // The door.
+    painter.rect_filled(
+        Rect::from_min_max(
+            center + vec2(-h * 0.18, h * 0.25),
+            center + vec2(h * 0.18, h * 0.8),
+        ),
+        0.0,
+        Color32::from_rgb(0x1C, 0x1C, 0x1E),
+    );
 }
 
-/// A compact icon button with an optional label, like the website's Search, Library and App.
-fn nav_action(ui: &mut Ui, icon: Icon, text: Option<&str>, primary: bool) -> Response {
-    let font = semibold(13.5);
-    let color = if primary { INK } else { TEXT };
-    let galley = text.map(|text| ui.painter().layout_no_wrap(text.to_owned(), font, color));
-    let width = galley
-        .as_ref()
-        .map_or(34.0, |galley| galley.size().x + 44.0);
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, text.unwrap_or("")));
-    if ui.is_rect_visible(rect) {
-        let hovered = response.hovered() || response.has_focus();
-        let painter = ui.painter();
-        let fill = match (primary, hovered) {
-            (true, false) => TEXT,
-            (true, true) => Color32::from_rgb(226, 226, 230),
-            (false, false) => Color32::from_white_alpha(16),
-            (false, true) => Color32::from_white_alpha(30),
-        };
-        painter.rect_filled(rect, 10, fill);
-        let icon_center = if galley.is_some() {
-            pos2(rect.left() + 18.0, rect.center().y)
-        } else {
-            rect.center()
-        };
-        draw_icon(painter, icon, icon_center, 14.0, color);
-        if let Some(galley) = galley {
-            let size = galley.size();
-            painter.galley(
-                pos2(rect.left() + 31.0, rect.center().y - size.y / 2.0),
-                galley,
-                color,
-            );
-        }
+/// A shelf of books, like the app's library icon.
+fn library_icon(painter: &Painter, center: Pos2, size: f32, color: Color32) {
+    let h = size / 2.0;
+    let stroke = Stroke::new(1.8_f32, color);
+    for (x, top) in [(-0.6, -0.75), (-0.2, -0.75)] {
+        painter.rect_stroke(
+            Rect::from_min_max(
+                center + vec2(h * x - h * 0.13, h * top),
+                center + vec2(h * x + h * 0.13, h * 0.8),
+            ),
+            1.0,
+            stroke,
+            StrokeKind::Middle,
+        );
     }
-    response.on_hover_cursor(CursorIcon::PointingHand)
+    // A leaning book.
+    let lean = |x: f32, y: f32| center + vec2(h * x, h * y);
+    painter.add(Shape::closed_line(
+        vec![
+            lean(0.18, -0.6),
+            lean(0.44, -0.68),
+            lean(0.8, 0.72),
+            lean(0.54, 0.8),
+        ],
+        stroke,
+    ));
 }
 
 #[derive(Clone, Copy)]
 enum Icon {
     Search,
-    Bookmark,
-    Gear,
     Info,
     Play,
     Back,
@@ -1320,28 +1352,6 @@ fn draw_icon(painter: &Painter, icon: Icon, center: Pos2, size: f32, color: Colo
                 ],
                 stroke,
             );
-        }
-        Icon::Bookmark => {
-            let points = vec![
-                center + vec2(-half * 0.62, -half * 0.9),
-                center + vec2(half * 0.62, -half * 0.9),
-                center + vec2(half * 0.62, half * 0.9),
-                center + vec2(0.0, half * 0.42),
-                center + vec2(-half * 0.62, half * 0.9),
-            ];
-            painter.add(Shape::closed_line(points, stroke));
-        }
-        Icon::Gear => {
-            painter.circle_stroke(center, half * 0.36, stroke);
-            painter.circle_stroke(center, half * 0.72, stroke);
-            for step in 0..8 {
-                let angle = step as f32 * std::f32::consts::FRAC_PI_4;
-                let direction = vec2(angle.cos(), angle.sin());
-                painter.line_segment(
-                    [center + direction * half * 0.72, center + direction * half],
-                    Stroke::new(2.2_f32, color),
-                );
-            }
         }
         Icon::Info => {
             painter.circle_stroke(center, half * 0.92, stroke);
@@ -1621,138 +1631,6 @@ fn page_header(ui: &mut Ui, title: &str, subtitle: &str, controls: impl FnOnce(&
     });
 }
 
-/// The website's footer: brand, catalogs and legal links.
-fn footer(ui: &mut Ui, logo: &TextureHandle) -> Option<Page> {
-    let mut next = None;
-    let width = ui.available_width();
-    let inset = gutter(width);
-    let compact = width < 900.0;
-    let site = site_url();
-    Frame::new()
-        .fill(FOOTER)
-        .inner_margin(Margin {
-            left: inset,
-            right: inset,
-            top: 52,
-            bottom: 30,
-        })
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let full = ui.available_width();
-            let brand = |ui: &mut Ui, next: &mut Option<Page>| {
-                ui.vertical(|ui| {
-                    ui.set_width(if compact { full } else { full * 0.36 });
-                    wordmark(ui, logo, 22.0);
-                    ui.add_space(14.0);
-                    ui.add(
-                        Label::new(
-                            RichText::new(
-                                "Streaming hub for movies, series, and anime on macOS, Windows, and Linux.",
-                            )
-                            .size(15.0)
-                            .color(MUTED),
-                        )
-                        .wrap(),
-                    );
-                    ui.add_space(18.0);
-                    ui.horizontal(|ui| {
-                        if pill(ui, "My library", false, 32.0, 13.0).clicked() {
-                            *next = Some(Page::Library);
-                        }
-                    });
-                });
-            };
-            let catalogs = |ui: &mut Ui, next: &mut Option<Page>| {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("Catalogs").font(medium(13.0)).color(MUTED));
-                    ui.add_space(10.0);
-                    let links = [
-                        [(Page::Browse(Kind::Movie, 0), "Movies"), (Page::Browse(Kind::Tv, 0), "TV Shows")],
-                        [(Page::Anime, "Anime"), (Page::Dramas, "Dramas")],
-                        [(Page::Hollywood, "Hollywood"), (Page::Bollywood, "Bollywood")],
-                        [(Page::Genres, "Genres"), (Page::Providers, "Providers")],
-                    ];
-                    for row in links {
-                        ui.horizontal(|ui| {
-                            for (page, name) in row {
-                                let (rect, _) = ui.allocate_exact_size(vec2(190.0, 26.0), Sense::hover());
-                                let mut cell = ui.new_child(UiBuilder::new().max_rect(rect));
-                                if footer_link(&mut cell, name) {
-                                    *next = Some(page);
-                                }
-                            }
-                        });
-                        ui.add_space(4.0);
-                    }
-                });
-            };
-            let legal = |ui: &mut Ui| {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("Legal").font(medium(13.0)).color(MUTED));
-                    ui.add_space(10.0);
-                    for (path, name) in [
-                        ("dmca", "DMCA policy"),
-                        ("terms", "Terms of service"),
-                        ("privacy", "Privacy policy"),
-                    ] {
-                        if footer_link(ui, name) {
-                            ui.ctx().open_url(OpenUrl::new_tab(format!("{site}/{path}")));
-                        }
-                        ui.add_space(4.0);
-                    }
-                });
-            };
-            if compact {
-                brand(ui, &mut next);
-                ui.add_space(26.0);
-                ui.horizontal_top(|ui| {
-                    catalogs(ui, &mut next);
-                    ui.add_space(20.0);
-                    legal(ui);
-                });
-            } else {
-                ui.horizontal_top(|ui| {
-                    brand(ui, &mut next);
-                    ui.add_space(full * 0.39 - full * 0.36);
-                    ui.allocate_ui(vec2(full * 0.29, 0.0), |ui| catalogs(ui, &mut next));
-                    legal(ui);
-                });
-            }
-            ui.add_space(34.0);
-            ui.horizontal(|ui| {
-                let year = time::OffsetDateTime::now_utc().year();
-                ui.label(
-                    RichText::new(format!("© {year} Vortex Streaming. All rights reserved."))
-                        .size(13.0)
-                        .color(MUTED),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new("Desktop app for macOS, Windows, and Linux")
-                            .size(13.0)
-                            .color(MUTED),
-                    );
-                });
-            });
-        });
-    next
-}
-
-fn footer_link(ui: &mut Ui, name: &str) -> bool {
-    let response =
-        ui.add(Label::new(RichText::new(name).size(15.5).color(SOFT_TEXT)).sense(Sense::click()));
-    if response.hovered() {
-        ui.painter().text(
-            response.rect.left_top(),
-            Align2::LEFT_TOP,
-            name,
-            FontId::proportional(15.5),
-            TEXT,
-        );
-    }
-    response.on_hover_cursor(CursorIcon::PointingHand).clicked()
-}
-
 /// The Vortex website, for links the app opens in the browser. `VORTEX_SITE_URL` overrides it.
 fn site_url() -> String {
     std::env::var("VORTEX_SITE_URL")
@@ -1842,7 +1720,6 @@ impl eframe::App for Vortex {
             return;
         }
         if self.playback.is_some() {
-            self.nav_rect = None;
             self.player_screen(ctx);
             return;
         }
@@ -1882,7 +1759,7 @@ impl eframe::App for Vortex {
                                 .inner_margin(Margin {
                                     left: inset,
                                     right: inset,
-                                    top: NAV_HEIGHT as i8 + 26,
+                                    top: TOP_INSET as i8 + 26,
                                     bottom: 56,
                                 })
                                 .show(ui, |ui| {
@@ -1897,12 +1774,14 @@ impl eframe::App for Vortex {
                                     }
                                 });
                         }
-                        if let Some(page) = footer(ui, &self.logo) {
-                            self.navigate(page);
+                        if self.tab_bar_visible() {
+                            ui.add_space(TAB_BAR_CLEARANCE);
+                        } else {
+                            ui.add_space(40.0);
                         }
                     });
             });
-        self.nav_bar(ctx);
+        self.tab_bar(ctx);
         self.coming_soon_dialog(ctx);
     }
 }
@@ -1950,7 +1829,7 @@ impl Vortex {
                 .home
                 .iter()
                 .all(|rail| matches!(rail.items, Load::Failed(_)));
-            ui.add_space(NAV_HEIGHT + 60.0);
+            ui.add_space(TOP_INSET + 60.0);
             let inset = gutter(ui.available_width());
             Frame::new()
                 .inner_margin(Margin::symmetric(inset, 0))
@@ -2118,7 +1997,7 @@ impl Vortex {
         let block =
             title_height + 18.0 + meta.size().y + 16.0 + overview.size().y + 30.0 + button_height;
         let bottom = rect.bottom() - if compact { 64.0 } else { 86.0 };
-        let mut y = (bottom - block).max(rect.top() + NAV_HEIGHT + 20.0);
+        let mut y = (bottom - block).max(rect.top() + TOP_INSET + 20.0);
         let center = rect.center().x;
         let painter = ui.painter().clone();
         if let (Some(texture), Some(size)) = (&logo_texture, logo_size) {
@@ -2426,11 +2305,6 @@ impl Vortex {
     }
 
     fn settings(&mut self, ui: &mut Ui) {
-        if back_pill(ui, "Back") {
-            self.go_back();
-            return;
-        }
-        ui.add_space(16.0);
         page_header(ui, "Settings", "Profiles, playback and appearance.", |_| {});
         ui.add_space(22.0);
         self.profile_settings(ui);
@@ -2574,15 +2448,32 @@ impl Vortex {
                 }
             });
         });
+        card(ui, "About", &mut |ui| {
+            ui.label(
+                RichText::new(concat!("Vortex for desktop ", env!("CARGO_PKG_VERSION")))
+                    .size(13.0)
+                    .color(MUTED),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                let site = site_url();
+                for (path, name) in [
+                    ("dmca", "DMCA policy"),
+                    ("terms", "Terms of service"),
+                    ("privacy", "Privacy policy"),
+                ] {
+                    if ui.button(name).clicked() {
+                        ui.ctx()
+                            .open_url(OpenUrl::new_tab(format!("{site}/{path}")));
+                    }
+                }
+            });
+        });
     }
 
     fn search_page(&mut self, ui: &mut Ui) {
-        if back_pill(ui, "Back") {
-            self.go_back();
-            return;
-        }
-        ui.add_space(16.0);
         let mut chosen = None;
+        let mut browse = None;
         let mut submit = false;
         let mut clear_history = false;
         let compact = ui.available_width() < 760.0;
@@ -2625,6 +2516,17 @@ impl Vortex {
                 );
             });
             ui.add_space(16.0);
+            // Every catalog page, now that there's no top bar to reach them from.
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                ui.label(RichText::new("Browse:").size(13.5).color(MUTED));
+                for (page, name) in BROWSE {
+                    if pill(ui, name, false, 30.0, 13.0).clicked() {
+                        browse = Some(page);
+                    }
+                }
+            });
+            ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.label(RichText::new("Popular:").size(13.5).color(MUTED));
@@ -2662,6 +2564,10 @@ impl Vortex {
         });
         if clear_history {
             self.search_history.clear();
+        }
+        if let Some(page) = browse {
+            self.navigate(page);
+            return;
         }
         if let Some(query) = chosen {
             self.query = query;
@@ -2713,14 +2619,11 @@ impl Vortex {
     }
 
     fn catalog_screen(&mut self, ui: &mut Ui) {
-        let in_nav = NAV_LINKS.iter().any(|(page, _)| *page == self.page);
-        if !in_nav && back_pill(ui, "Back") {
+        if back_pill(ui, "Back") {
             self.go_back();
             return;
         }
-        if !in_nav {
-            ui.add_space(16.0);
-        }
+        ui.add_space(16.0);
         let mut sort = None;
         let mut provider_kind = None;
         match self.page {
@@ -2801,11 +2704,6 @@ impl Vortex {
     }
 
     fn library_page(&mut self, ui: &mut Ui) {
-        if back_pill(ui, "Back") {
-            self.go_back();
-            return;
-        }
-        ui.add_space(16.0);
         let history = self.library_history;
         let (saved, watched) = (self.library.len(), self.history.len());
         let mut tab = None;
@@ -3371,7 +3269,7 @@ impl Vortex {
             }
         }
         block += 28.0 + button;
-        let top_space = NAV_HEIGHT + 64.0;
+        let top_space = TOP_INSET + 64.0;
         let bottom_space = 40.0;
         let minimum: f32 = if compact { 460.0 } else { 660.0 };
         let height = (screen * 0.86)
@@ -3389,7 +3287,7 @@ impl Vortex {
             UiBuilder::new()
                 .id_salt("detail back")
                 .max_rect(Rect::from_min_size(
-                    hero.min + vec2(inset, NAV_HEIGHT + 12.0),
+                    hero.min + vec2(inset, TOP_INSET + 12.0),
                     vec2(260.0, 32.0),
                 ))
                 .layout(Layout::left_to_right(Align::Center)),

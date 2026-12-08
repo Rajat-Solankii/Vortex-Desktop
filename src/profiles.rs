@@ -321,7 +321,14 @@ impl Vortex {
     #[cfg(debug_assertions)]
     pub fn debug_profile(&mut self) {
         if self.profile.is_none() {
-            let id = self.profiles.add("Tester", 0, None);
+            // Reuse the test profile from an earlier run instead of adding another.
+            let id = self
+                .profiles
+                .profiles
+                .iter()
+                .find(|profile| profile.name == "Tester" && !profile.locked())
+                .map(|profile| profile.id)
+                .unwrap_or_else(|| self.profiles.add("Tester", 0, None));
             self.activate_profile(id);
         }
     }
@@ -457,7 +464,6 @@ impl Vortex {
             return false;
         }
         self.stop_playback();
-        self.nav_rect = None;
         let mut action = None;
         CentralPanel::default()
             .frame(Frame::NONE.fill(BACKGROUND))
@@ -552,81 +558,76 @@ impl Vortex {
     }
 
     /// The avatar at the end of the navigation bar, with the profile menu.
-    pub fn profile_menu(&self, ui: &mut Ui) -> Option<MenuChoice> {
+    /// The profile switcher, above the Profile tab: it opens on a click when `on_click`,
+    /// and always on a right-click.
+    pub fn profile_menu(&self, anchor: &Response, on_click: bool) -> Option<MenuChoice> {
         let profile = self.active_profile()?.clone();
-        let response = avatar(ui, &profile, 34.0, 10)
-            .on_hover_text(format!("{} · switch profile", profile.name));
         let mut chosen = None;
-        Popup::menu(&response)
-            .gap(14.0)
-            .align(RectAlign::BOTTOM_END)
-            .show(|ui| {
-                ui.set_min_width(220.0);
-                ui.spacing_mut().item_spacing.y = 4.0;
-                for other in &self.profiles.profiles {
-                    let current = other.id == profile.id;
-                    let row = ui.horizontal(|ui| {
-                        avatar(ui, other, 28.0, 8);
-                        ui.label(
-                            RichText::new(&other.name)
-                                .font(if current {
-                                    semibold(14.5)
-                                } else {
-                                    medium(14.5)
-                                })
-                                .color(if current { TEXT } else { SOFT_TEXT }),
-                        );
-                        if other.locked() {
-                            let (rect, _) =
-                                ui.allocate_exact_size(vec2(14.0, 16.0), Sense::hover());
-                            lock_icon(ui.painter(), rect.center(), 6.0, MUTED);
-                        }
+        let popup = if on_click {
+            Popup::menu(anchor)
+        } else {
+            Popup::context_menu(anchor)
+        };
+        popup.gap(14.0).align(RectAlign::TOP).show(|ui| {
+            ui.set_min_width(220.0);
+            ui.spacing_mut().item_spacing.y = 4.0;
+            for other in &self.profiles.profiles {
+                let current = other.id == profile.id;
+                let row = ui.horizontal(|ui| {
+                    avatar(ui, other, 28.0, 8);
+                    ui.label(
+                        RichText::new(&other.name)
+                            .font(if current {
+                                semibold(14.5)
+                            } else {
+                                medium(14.5)
+                            })
+                            .color(if current { TEXT } else { SOFT_TEXT }),
+                    );
+                    if other.locked() {
+                        let (rect, _) = ui.allocate_exact_size(vec2(14.0, 16.0), Sense::hover());
+                        lock_icon(ui.painter(), rect.center(), 6.0, MUTED);
+                    }
+                });
+                let row = ui
+                    .interact(
+                        row.response.rect,
+                        Id::new(("profile row", other.id)),
+                        Sense::click(),
+                    )
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                if row.hovered() {
+                    ui.painter().rect_filled(
+                        row.rect.expand(3.0),
+                        8,
+                        Color32::from_white_alpha(10),
+                    );
+                }
+                if row.clicked() {
+                    chosen = Some(if current {
+                        MenuChoice::Stay
+                    } else {
+                        MenuChoice::Open(other.id)
                     });
-                    let row = ui
-                        .interact(
-                            row.response.rect,
-                            Id::new(("profile row", other.id)),
-                            Sense::click(),
-                        )
-                        .on_hover_cursor(CursorIcon::PointingHand);
-                    if row.hovered() {
-                        ui.painter().rect_filled(
-                            row.rect.expand(3.0),
-                            8,
-                            Color32::from_white_alpha(10),
-                        );
-                    }
-                    if row.clicked() {
-                        chosen = Some(if current {
-                            MenuChoice::Stay
-                        } else {
-                            MenuChoice::Open(other.id)
-                        });
-                        ui.close();
-                    }
-                }
-                ui.separator();
-                if ui
-                    .add(
-                        Button::new(RichText::new("Switch profile").font(medium(14.0)))
-                            .frame(false),
-                    )
-                    .clicked()
-                {
-                    chosen = Some(MenuChoice::Choose);
                     ui.close();
                 }
-                if ui
-                    .add(
-                        Button::new(RichText::new("Manage profiles").font(medium(14.0)))
-                            .frame(false),
-                    )
-                    .clicked()
-                {
-                    chosen = Some(MenuChoice::Manage);
-                    ui.close();
-                }
-            });
+            }
+            ui.separator();
+            if ui
+                .add(Button::new(RichText::new("Switch profile").font(medium(14.0))).frame(false))
+                .clicked()
+            {
+                chosen = Some(MenuChoice::Choose);
+                ui.close();
+            }
+            if ui
+                .add(Button::new(RichText::new("Manage profiles").font(medium(14.0))).frame(false))
+                .clicked()
+            {
+                chosen = Some(MenuChoice::Manage);
+                ui.close();
+            }
+        });
         chosen
     }
 
