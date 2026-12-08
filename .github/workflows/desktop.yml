@@ -2,7 +2,7 @@
 # macOS builds when their certificates are configured, and posts the packages to Telegram.
 #
 # Secrets (Settings → Secrets and variables → Actions); every group is optional:
-#   Catalog:   VORTEX_API_HOST or VORTEX_CATALOG_API_URL (used in private repositories)
+#   Catalog:   VORTEX_API_HOST or VORTEX_CATALOG_API_URL (without either, builds get a placeholder)
 #   Windows:   ES_USERNAME, ES_PASSWORD, ES_CREDENTIAL_ID, ES_TOTP_SECRET (SSL.com eSigner)
 #   macOS:     MACOS_CERTIFICATE_P12 (base64 of the Developer ID Application .p12),
 #              MACOS_CERTIFICATE_PASSWORD, APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD
@@ -25,9 +25,10 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Private repositories use their secrets (either one is enough); public builds get a placeholder.
-  VORTEX_CATALOG_API_URL: ${{ github.event.repository.private && secrets.VORTEX_CATALOG_API_URL || (!github.event.repository.private && 'https://example.invalid/api/tmdb') || '' }}
-  VORTEX_API_HOST: ${{ github.event.repository.private && secrets.VORTEX_API_HOST || '' }}
+  # The catalog backend is built into the app: either secret is enough. Without one, builds use a
+  # placeholder and can't load the catalog.
+  VORTEX_CATALOG_API_URL: ${{ secrets.VORTEX_CATALOG_API_URL || (secrets.VORTEX_API_HOST == '' && 'https://example.invalid/api/tmdb') || '' }}
+  VORTEX_API_HOST: ${{ secrets.VORTEX_API_HOST }}
 
 jobs:
   windows:
@@ -48,6 +49,18 @@ jobs:
           mkdir -p stage dist
           cp target/release/vortex-desktop.exe LICENSE README.md assets/Inter-OFL.txt stage/
           echo "VERSION=$(awk -F\" '/^version = / { print $2; exit }' Cargo.toml)" >> "$GITHUB_ENV"
+      - name: Add libmpv
+        # The player needs libmpv-2.dll next to the app; ship the latest build from shinchiro's
+        # mpv-winbuild-cmake (the Windows builds mpv.io links to).
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo shinchiro/mpv-winbuild-cmake --pattern 'mpv-dev-x86_64-2*.7z' --dir mpv
+          7z e mpv/*.7z libmpv-2.dll -r -ompv -y >/dev/null
+          test -s mpv/libmpv-2.dll
+          cp mpv/libmpv-2.dll stage/
+          ls -l stage
 
       - name: Sign the app
         if: env.SIGN == 'true'
