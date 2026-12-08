@@ -13,6 +13,7 @@ mod player_ui;
 mod profiles;
 mod search;
 mod settings;
+mod sniffer;
 mod stream_server;
 mod style;
 
@@ -373,6 +374,8 @@ struct Vortex {
     avatar_gallery: avatars::Gallery,
     /// Saved streams for watching offline.
     downloads: downloads::Manager,
+    /// Catches Server 2's stream in a hidden WebView.
+    sniffer: sniffer::Sniffer,
     /// The episode calendar's place and loaded days.
     calendar: calendar::State,
     /// The Library page's Saved/History choice and grid filters.
@@ -591,6 +594,7 @@ impl Vortex {
             calendar: calendar::State::default(),
             avatar_gallery: avatars::Gallery::default(),
             downloads: downloads::Manager::load(),
+            sniffer: sniffer::Sniffer::default(),
             focus_search: false,
             home: home_rows()
                 .into_iter()
@@ -1719,6 +1723,7 @@ impl eframe::App for Vortex {
             self.refresh_for_you();
             self.load_providers();
         }
+        self.sniffer.pump(frame, ctx);
         self.receive(ctx);
         if let Some(deadline) = self.search_at {
             let now = Instant::now();
@@ -1742,6 +1747,7 @@ impl eframe::App for Vortex {
             self.debug_calendar();
             self.debug_profiles();
             self.debug_downloads(ctx);
+            sniffer::debug_sniff();
         }
         if self.profile_gate(ctx) {
             return;

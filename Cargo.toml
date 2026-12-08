@@ -19,6 +19,14 @@ glow = "0.16"
 time = { version = "0.3", features = ["local-offset"] }
 url = "2.5"
 
+# Server 2 builds its player in JavaScript: a hidden WebView2 page plays it and the stream it
+# requests is caught, as the Android app does with its WebView.
+[target.'cfg(target_os = "windows")'.dependencies]
+wry = { version = "0.57.3", default-features = false, features = ["os-webview"] }
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_System_Com"] }
+windows-core = "0.62"
+
 [build-dependencies]
 winresource = "0.1.34"
 

@@ -29,7 +29,8 @@ const PROXY_BACKUP_GRACE: Duration = Duration::from_millis(300);
 const LEAD_HEAD_START: Duration = Duration::from_millis(1_200);
 /// Gap between later servers joining the race.
 const STAGGER: Duration = Duration::from_millis(450);
-const RACE_BUDGET: Duration = Duration::from_secs(12);
+/// Long enough for Server 2, whose page has to load and start playing first.
+const RACE_BUDGET: Duration = Duration::from_secs(25);
 const MAX_CACHE_ENTRIES: usize = 24;
 
 /// The Vortex servers, numbered as in the Vortex app and website.
@@ -311,7 +312,12 @@ impl Extractor {
             return None;
         }
         let started = Instant::now();
-        let media = self.extract_via_http(server, embed_url);
+        let media = if server == Server::Nxsha {
+            // Server 2 builds its player in JavaScript: plain HTTP never sees the stream.
+            sniff(server, embed_url)
+        } else {
+            self.extract_via_http(server, embed_url)
+        };
         self.record(server, media.is_some(), started.elapsed());
         self.remember(embed_url, media.as_ref());
         media
@@ -1151,6 +1157,27 @@ static HTML_TRACK_LABEL: LazyLock<Regex> =
 static SUBTITLE_URL: LazyLock<Regex> = LazyLock::new(|| {
     regex(r#"(?i)(https?:(?://|\\/\\/)[^\s"'<>]+\.(?:vtt|srt|ass|ssa)(?:\?[^\s"'<>]*)?)"#)
 });
+
+/// Plays the embed page in a hidden WebView and takes the stream it requests.
+fn sniff(server: Server, embed_url: &str) -> Option<Media> {
+    let captured = crate::sniffer::sniff(embed_url, Duration::from_secs(20))?;
+    let lower = captured.url.to_ascii_lowercase();
+    let kind = if lower.contains(".mpd") {
+        StreamKind::Dash
+    } else if lower.contains(".mp4") || lower.contains(".mkv") || lower.contains(".webm") {
+        StreamKind::File
+    } else {
+        StreamKind::Hls
+    };
+    Some(Media {
+        url: captured.url,
+        kind,
+        headers: captured.headers,
+        subtitles: Vec::new(),
+        server,
+        embed_url: embed_url.to_owned(),
+    })
+}
 
 #[cfg(test)]
 mod tests {
