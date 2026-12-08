@@ -1620,9 +1620,6 @@ fn footer(ui: &mut Ui, logo: &TextureHandle) -> Option<Page> {
                     );
                     ui.add_space(18.0);
                     ui.horizontal(|ui| {
-                        if pill(ui, "Vortex for Android", false, 32.0, 13.0).clicked() {
-                            ui.ctx().open_url(OpenUrl::new_tab(format!("{site}/android")));
-                        }
                         if pill(ui, "My library", false, 32.0, 13.0).clicked() {
                             *next = Some(Page::Library);
                         }
