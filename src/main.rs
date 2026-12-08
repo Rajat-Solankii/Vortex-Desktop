@@ -3,6 +3,7 @@
 mod catalog;
 mod extractor;
 mod home;
+mod library;
 mod mpv;
 mod pengu;
 mod player_ui;
@@ -334,7 +335,8 @@ struct Vortex {
     /// Pages to return to with Back.
     page_history: Vec<Page>,
     /// The Library page's tab: the watchlist or the watch history.
-    library_history: bool,
+    /// The Library page's Saved/History choice and grid filters.
+    library_filters: library::Filters,
     /// Focus the search field once it is shown.
     focus_search: bool,
     /// Where the floating navigation bar was drawn, so the native player stays below it.
@@ -466,6 +468,8 @@ struct Preferences {
     /// Preferred audio languages as an mpv list; empty keeps the stream's own.
     audio_languages: String,
     show_continue_watching: bool,
+    library_layout: library::Layout,
+    library_sort: library::Sort,
     /// The viewer's signed-in PenguPlay addon link; empty until added in Settings.
     pengu_link: String,
     pengu_enabled: bool,
@@ -483,6 +487,8 @@ impl Default for Preferences {
             subtitle_languages: "en,eng".to_owned(),
             audio_languages: "en,eng,hi,hin".to_owned(),
             show_continue_watching: true,
+            library_layout: library::Layout::Rows,
+            library_sort: library::Sort::AddedNewest,
             pengu_link: String::new(),
             pengu_enabled: false,
         }
@@ -541,7 +547,7 @@ impl Vortex {
             logos: HashMap::new(),
             logo_requests: HashSet::new(),
             page_history: Vec::new(),
-            library_history: false,
+            library_filters: library::Filters::default(),
             focus_search: false,
             home: home_rows()
                 .into_iter()
@@ -1681,6 +1687,7 @@ impl eframe::App for Vortex {
             self.debug_details();
             self.debug_search();
             self.debug_settings();
+            self.debug_library();
         }
         if self.profile_gate(ctx) {
             return;
@@ -1886,96 +1893,6 @@ impl Vortex {
         }
         if let Some(title) = open {
             self.open_title(title);
-        }
-    }
-
-    fn library_page(&mut self, ui: &mut Ui) {
-        let history = self.library_history;
-        let (saved, watched) = (self.library.len(), self.history.len());
-        let mut tab = None;
-        page_header(
-            ui,
-            "Your library",
-            "Watchlist bookmarks and resume history across movies, series, and anime.",
-            |ui| {
-                if filter_chip(ui, &format!("History ({watched})"), history) {
-                    tab = Some(true);
-                }
-                if filter_chip(ui, &format!("Watchlist ({saved})"), !history) {
-                    tab = Some(false);
-                }
-            },
-        );
-        if let Some(tab) = tab {
-            self.library_history = tab;
-        }
-        ui.add_space(28.0);
-        if self.library_history {
-            if self.history.is_empty() {
-                empty_state(
-                    ui,
-                    "No watch history yet",
-                    "Titles you play appear here so you can pick up where you left off.",
-                );
-                return;
-            }
-            let gap = 16.0;
-            let columns = ((ui.available_width() + gap) / (300.0 + gap))
-                .floor()
-                .max(1.0) as usize;
-            let width =
-                ((ui.available_width() - gap * (columns - 1) as f32) / columns as f32).floor();
-            ui.spacing_mut().item_spacing = vec2(gap, gap);
-            let mut resume = None;
-            let mut remove = None;
-            let entries = self.history.clone();
-            visible_grid(
-                ui,
-                &entries,
-                columns,
-                width * 9.0 / 16.0,
-                20.0,
-                |ui, entry| {
-                    ui.push_id(entry.title.key(), |ui| {
-                        let (open, close) = home::continue_card(
-                            ui,
-                            &mut self.art,
-                            &self.network,
-                            entry,
-                            vec2(width, width * 9.0 / 16.0),
-                        );
-                        if close {
-                            remove = Some(entry.title.key());
-                        } else if open {
-                            resume = Some(entry.clone());
-                        }
-                    });
-                },
-            );
-            if let Some(key) = remove {
-                self.history.retain(|entry| entry.title.key() != key);
-            } else if let Some(entry) = resume {
-                self.open_title(entry.title.clone());
-                self.start_playback(&entry.title, entry.season, entry.episode, ui.ctx());
-            }
-        } else {
-            if self.library.is_empty() {
-                empty_state(
-                    ui,
-                    "Your watchlist is empty",
-                    "Use “Add to library” on any movie or series to save it here.",
-                );
-                return;
-            }
-            if let Some(title) = poster_grid(
-                ui,
-                &mut self.art,
-                &self.network,
-                &self.library,
-                self.preferences.poster_size.width(),
-            ) {
-                self.open_title(title);
-            }
         }
     }
 

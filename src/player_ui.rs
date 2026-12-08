@@ -136,6 +136,47 @@ pub fn missing_mpv(error: &str) -> String {
 }
 
 impl Vortex {
+    /// Debug builds only: `VORTEX_DEBUG_LIBRARY=rows|grid|history` opens Library; an empty
+    /// test library is filled from the loaded Home rows first.
+    #[cfg(debug_assertions)]
+    pub fn debug_library(&mut self) {
+        let Some(view) = std::env::var("VORTEX_DEBUG_LIBRARY")
+            .ok()
+            .filter(|view| !view.is_empty())
+        else {
+            return;
+        };
+        self.debug_profile();
+        if self.library.is_empty() {
+            let titles: Vec<Title> = self
+                .home
+                .iter()
+                .filter_map(|rail| match &rail.items {
+                    Load::Ready((titles, _)) => Some(titles.iter().take(6).cloned()),
+                    _ => None,
+                })
+                .flatten()
+                .take(24)
+                .collect();
+            if titles.len() < 12 {
+                return;
+            }
+            for title in titles {
+                if !self.library.iter().any(|saved| saved.key() == title.key()) {
+                    self.library.push(title);
+                }
+            }
+        }
+        // SAFETY: only read on the UI thread, before anything else reads it.
+        unsafe { std::env::remove_var("VORTEX_DEBUG_LIBRARY") };
+        self.navigate(Page::Library);
+        match view.as_str() {
+            "grid" => self.preferences.library_layout = crate::library::Layout::Grid,
+            "history" => self.library_filters.history = true,
+            _ => self.preferences.library_layout = crate::library::Layout::Rows,
+        }
+    }
+
     /// Debug builds only: `VORTEX_DEBUG_SETTINGS=<page>` opens Settings on that page
     /// (playback, subtitles, sources, layout, home, advanced, about, profiles, shortcuts), or on
     /// its home for `1`.

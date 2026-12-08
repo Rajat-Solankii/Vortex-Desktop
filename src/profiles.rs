@@ -341,7 +341,7 @@ impl Vortex {
         self.related_backstack.clear();
         self.page_history.clear();
         self.history_offset = 0.0;
-        self.library_history = false;
+        self.library_filters = crate::library::Filters::default();
         self.open_page(Page::Home);
     }
 
