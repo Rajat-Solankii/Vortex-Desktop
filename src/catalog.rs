@@ -147,11 +147,61 @@ pub struct DetailInfo {
     pub title: Title,
     pub credits: Option<Credits>,
     pub videos: Option<Videos>,
+    /// A series' creators, shown like a film's director.
+    #[serde(default)]
+    pub created_by: Vec<Person>,
+}
+
+#[derive(Deserialize)]
+pub struct Person {
+    pub name: String,
+}
+
+#[derive(Deserialize)]
+pub struct CrewMember {
+    pub name: String,
+    #[serde(default)]
+    pub job: String,
+}
+
+impl DetailInfo {
+    /// "Director" or "Creator" and the names, as the app shows under the genres.
+    pub fn credit(&self) -> Option<(&'static str, String)> {
+        let join = |names: Vec<&str>| (!names.is_empty()).then(|| names.join(", "));
+        if let Some(names) = join(
+            self.created_by
+                .iter()
+                .map(|p| p.name.as_str())
+                .take(3)
+                .collect(),
+        ) {
+            return Some(("Creator", names));
+        }
+        let crew = &self.credits.as_ref()?.crew;
+        for (job, label) in [
+            ("Director", "Director"),
+            ("Writer", "Writer"),
+            ("Screenplay", "Writer"),
+        ] {
+            let names = crew
+                .iter()
+                .filter(|member| member.job == job)
+                .map(|member| member.name.as_str())
+                .take(3)
+                .collect();
+            if let Some(names) = join(names) {
+                return Some((label, names));
+            }
+        }
+        None
+    }
 }
 
 #[derive(Default, Deserialize)]
 pub struct Credits {
     pub cast: Vec<CastMember>,
+    #[serde(default)]
+    pub crew: Vec<CrewMember>,
 }
 
 #[derive(Deserialize)]
@@ -210,6 +260,8 @@ pub struct Episode {
     pub overview: Option<String>,
     pub still_path: Option<String>,
     pub air_date: Option<String>,
+    #[serde(default)]
+    pub runtime: Option<u32>,
 }
 
 impl Episode {
@@ -620,7 +672,10 @@ fn detail_info(client: &Result<Client, String>, kind: Kind, id: u32) -> Result<D
         details.videos = request(client, Query::new(format!("{path}/videos"))).ok();
     }
     if let Some(credits) = &mut details.credits {
-        credits.cast.truncate(12);
+        credits.cast.truncate(16);
+        credits
+            .crew
+            .retain(|member| matches!(member.job.as_str(), "Director" | "Writer" | "Screenplay"));
     }
     if let Some(videos) = &mut details.videos {
         videos.results.retain(Trailer::supported);

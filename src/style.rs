@@ -21,6 +21,8 @@ pub const TEXT: Color32 = Color32::from_rgb(244, 244, 246);
 pub const MUTED: Color32 = Color32::from_rgb(156, 163, 175);
 /// Metadata text (`#d1d5db`).
 pub const SOFT_TEXT: Color32 = Color32::from_rgb(209, 213, 219);
+/// IMDb yellow, which the app uses for ratings.
+pub const RATING: Color32 = Color32::from_rgb(0xF5, 0xC5, 0x18);
 /// The app's accent (its White theme): the play button and the timeline.
 pub const ACCENT: Color32 = Color32::from_rgb(0xF5, 0xF5, 0xF5);
 /// Text and icons on the accent.

@@ -136,6 +136,33 @@ pub fn missing_mpv(error: &str) -> String {
 }
 
 impl Vortex {
+    /// Debug builds only: `VORTEX_DEBUG_DETAILS=<name>` opens the first home title whose name
+    /// contains `name` (any title for `1`), so the title page can be checked without clicking.
+    #[cfg(debug_assertions)]
+    pub fn debug_details(&mut self) {
+        let Some(name) = std::env::var("VORTEX_DEBUG_DETAILS")
+            .ok()
+            .filter(|name| !name.is_empty())
+        else {
+            return;
+        };
+        self.debug_profile();
+        let wanted = name.to_lowercase();
+        let found = self.home.iter().find_map(|rail| match &rail.items {
+            Load::Ready(items) => items
+                .0
+                .iter()
+                .find(|title| wanted == "1" || title.name().to_lowercase().contains(&wanted))
+                .cloned(),
+            _ => None,
+        });
+        if let Some(title) = found {
+            // SAFETY: only read on the UI thread, before anything else reads it.
+            unsafe { std::env::remove_var("VORTEX_DEBUG_DETAILS") };
+            self.open_title(title);
+        }
+    }
+
     /// Debug builds only: `VORTEX_DEBUG_PLAY=<url or file>` opens the player on that video,
     /// so the player can be checked without a streaming server.
     #[cfg(debug_assertions)]
@@ -646,7 +673,12 @@ impl Vortex {
         } else {
             (48.0, rect.top() + metrics.padding / 2.0)
         };
-        let right = rect.right() - if metrics.compact { 6.0 } else { metrics.padding };
+        let right = rect.right()
+            - if metrics.compact {
+                6.0
+            } else {
+                metrics.padding
+            };
         let row = |index: f32| {
             Rect::from_min_size(
                 pos2(right - button * (index + 1.0), top),
@@ -658,23 +690,41 @@ impl Vortex {
         } else {
             Rect::from_center_size(row(0.0).center(), Vec2::splat(42.0))
         };
-        if action_button(ui, back, "player back", "Close (Esc)", |painter, center, color| {
-            back_arrow(painter, center, 20.0, color);
-        }) {
+        if action_button(
+            ui,
+            back,
+            "player back",
+            "Close (Esc)",
+            |painter, center, color| {
+                back_arrow(painter, center, 20.0, color);
+            },
+        ) {
             actions.close = true;
         }
         let lock = if metrics.compact { row(0.0) } else { row(1.0) };
-        if action_button(ui, lock, "player lock", "Lock controls", |painter, center, color| {
-            lock_icon(painter, center, 18.0, color, false);
-        }) {
+        if action_button(
+            ui,
+            lock,
+            "player lock",
+            "Lock controls",
+            |painter, center, color| {
+                lock_icon(painter, center, 18.0, color, false);
+            },
+        ) {
             actions.lock = Some(true);
         }
         // Desktop has no volume keys on the device, so mute and a volume bar sit beside the lock.
         let mute = Rect::from_min_size(pos2(lock.left() - button, top), Vec2::splat(button));
         let muted = state.muted || state.volume <= 0.0;
-        if action_button(ui, mute, "player mute", "Mute (M)", |painter, center, color| {
-            speaker_icon(painter, center, 18.0, color, muted);
-        }) {
+        if action_button(
+            ui,
+            mute,
+            "player mute",
+            "Mute (M)",
+            |painter, center, color| {
+                speaker_icon(painter, center, 18.0, color, muted);
+            },
+        ) {
             actions.mute = true;
         }
         if metrics.compact {
@@ -972,7 +1022,12 @@ fn center_controls(
         spinner(painter, center, icon * 0.8, ON_ACCENT, ui.input(|i| i.time));
         ui.ctx().request_repaint();
     } else if state.paused || state.ended {
-        play_icon(painter, center + vec2(icon * 0.12, 0.0), icon * 1.15, ON_ACCENT);
+        play_icon(
+            painter,
+            center + vec2(icon * 0.12, 0.0),
+            icon * 1.15,
+            ON_ACCENT,
+        );
     } else {
         let bar = vec2(icon * 0.28, icon * 1.1);
         for side in [-1.0, 1.0] {
@@ -1010,7 +1065,11 @@ fn runtime(position: f64, duration: f64, remaining: bool) -> String {
     if remaining {
         format!("−{}", mpv::clock((duration - position).max(0.0)))
     } else {
-        format!("{} / {}", mpv::clock(position), mpv::clock(duration.max(0.0)))
+        format!(
+            "{} / {}",
+            mpv::clock(position),
+            mpv::clock(duration.max(0.0))
+        )
     }
 }
 
@@ -1063,11 +1122,14 @@ fn bottom_controls(
             actions.remaining = true;
         }
         let label = format!("{} · {}", speed_label(state.speed), row.fit.label());
-        let galley = ui
-            .painter()
-            .layout_no_wrap(label, medium(11.0), Color32::from_white_alpha(210));
+        let galley =
+            ui.painter()
+                .layout_no_wrap(label, medium(11.0), Color32::from_white_alpha(210));
         let chip = Rect::from_min_size(
-            pos2(right - 4.0 - galley.size().x - 14.0, y - galley.size().y - 4.0),
+            pos2(
+                right - 4.0 - galley.size().x - 14.0,
+                y - galley.size().y - 4.0,
+            ),
             galley.size() + vec2(14.0, 4.0),
         );
         let response = ui
@@ -1106,7 +1168,12 @@ fn bottom_controls(
             Color32::from_white_alpha(230),
             &mut y,
         );
-        line(details.title, semibold(metrics.title), Color32::WHITE, &mut y);
+        line(
+            details.title,
+            semibold(metrics.title),
+            Color32::WHITE,
+            &mut y,
+        );
     }
 
     // The action buttons.
@@ -1124,13 +1191,21 @@ fn bottom_controls(
     }
     items.push(("speed", format!("Speed {}", speed_label(state.speed))));
     let overflow = !compact && items.len() > 5;
-    let shown = if overflow && !row.more { 5 } else { items.len() };
+    let shown = if overflow && !row.more {
+        5
+    } else {
+        items.len()
+    };
     let mut x = left - if compact { 0.0 } else { 3.0 };
     let glyph = if compact { 20.0 } else { 24.0 };
     for (kind, hint) in items.iter().take(shown) {
         let cell = Rect::from_min_size(pos2(x, row_top), Vec2::splat(button));
         x += button;
-        let size = if *kind == "next" && !compact { 34.0 } else { glyph };
+        let size = if *kind == "next" && !compact {
+            34.0
+        } else {
+            glyph
+        };
         if action_button(ui, cell, kind, hint, |painter, center, color| {
             action_icon(painter, kind, center, size * 0.86, color);
         }) {
@@ -1150,7 +1225,11 @@ fn bottom_controls(
     if overflow {
         let cell = Rect::from_min_size(pos2(x, row_top), Vec2::splat(button));
         let more = row.more;
-        let hint = if more { "Fewer actions" } else { "More actions" };
+        let hint = if more {
+            "Fewer actions"
+        } else {
+            "More actions"
+        };
         if action_button(ui, cell, "player more", hint, |painter, center, color| {
             chevron(painter, center, 14.0, more, color);
         }) {
@@ -1166,9 +1245,15 @@ fn bottom_controls(
     } else {
         "Full screen (F)"
     };
-    if action_button(ui, full, "player fullscreen", hint, |painter, center, color| {
-        fullscreen_icon(painter, center, glyph * 0.62, color, fullscreen);
-    }) {
+    if action_button(
+        ui,
+        full,
+        "player fullscreen",
+        hint,
+        |painter, center, color| {
+            fullscreen_icon(painter, center, glyph * 0.62, color, fullscreen);
+        },
+    ) {
         actions.fullscreen = Some(!fullscreen);
     }
     if compact {
@@ -1310,7 +1395,11 @@ fn locked_overlay(ui: &mut Ui, rect: Rect, actions: &mut Actions) {
         39.0,
         Color32::from_white_alpha(if response.hovered() { 40 } else { 26 }),
     );
-    painter.circle_stroke(center, 39.0, Stroke::new(1.0_f32, Color32::from_white_alpha(40)));
+    painter.circle_stroke(
+        center,
+        39.0,
+        Stroke::new(1.0_f32, Color32::from_white_alpha(40)),
+    );
     lock_icon(painter, center, 30.0, Color32::WHITE, false);
     painter.text(
         pos2(center.x, circle.bottom() + 12.0),
@@ -1664,7 +1753,13 @@ fn action_icon(painter: &Painter, kind: &str, center: Pos2, size: f32, color: Co
         }
         "audio" => {
             // A filled waveform.
-            for (x, h) in [(-7.5, 4.0), (-3.75, 9.0), (0.0, 13.0), (3.75, 8.0), (7.5, 5.0)] {
+            for (x, h) in [
+                (-7.5, 4.0),
+                (-3.75, 9.0),
+                (0.0, 13.0),
+                (3.75, 8.0),
+                (7.5, 5.0),
+            ] {
                 painter.rect_filled(
                     Rect::from_center_size(at(x, 0.0), vec2(2.4 * k, h * k)),
                     1.2 * k,
@@ -1676,7 +1771,12 @@ fn action_icon(painter: &Painter, kind: &str, center: Pos2, size: f32, color: Co
             // Stacked layers.
             for dy in [3.5_f32, 0.0, -3.5] {
                 painter.add(egui::Shape::convex_polygon(
-                    vec![at(0.0, dy - 4.0), at(9.0, dy), at(0.0, dy + 4.0), at(-9.0, dy)],
+                    vec![
+                        at(0.0, dy - 4.0),
+                        at(9.0, dy),
+                        at(0.0, dy + 4.0),
+                        at(-9.0, dy),
+                    ],
                     if dy < 0.0 {
                         color
                     } else {
@@ -1712,13 +1812,22 @@ fn action_icon(painter: &Painter, kind: &str, center: Pos2, size: f32, color: Co
 fn back_arrow(painter: &Painter, center: Pos2, size: f32, color: Color32) {
     let h = size / 2.0;
     let stroke = Stroke::new(2.2_f32, color);
-    painter.line_segment([center + vec2(-h * 0.8, 0.0), center + vec2(h * 0.8, 0.0)], stroke);
     painter.line_segment(
-        [center + vec2(-h * 0.8, 0.0), center + vec2(-h * 0.05, -h * 0.75)],
+        [center + vec2(-h * 0.8, 0.0), center + vec2(h * 0.8, 0.0)],
         stroke,
     );
     painter.line_segment(
-        [center + vec2(-h * 0.8, 0.0), center + vec2(-h * 0.05, h * 0.75)],
+        [
+            center + vec2(-h * 0.8, 0.0),
+            center + vec2(-h * 0.05, -h * 0.75),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            center + vec2(-h * 0.8, 0.0),
+            center + vec2(-h * 0.05, h * 0.75),
+        ],
         stroke,
     );
 }

@@ -183,7 +183,10 @@ pub fn streams(manifest: &str, target: Target) -> Result<Vec<Stream>, String> {
     let imdb = catalog::imdb_id(kind, target.tmdb_id)
         .unwrap_or_else(|_| format!("tmdb:{}", target.tmdb_id));
     let (kind, id) = if target.series {
-        ("series", format!("{imdb}:{}:{}", target.season, target.episode))
+        (
+            "series",
+            format!("{imdb}:{}:{}", target.season, target.episode),
+        )
     } else {
         ("movie", imdb)
     };
@@ -262,7 +265,11 @@ mod tests {
     #[test]
     fn builds_stream_urls() {
         assert_eq!(
-            stream_url("https://pengu.uk/abc/manifest.json?t=1", "series", "tt1:1:2"),
+            stream_url(
+                "https://pengu.uk/abc/manifest.json?t=1",
+                "series",
+                "tt1:1:2"
+            ),
             "https://pengu.uk/abc/stream/series/tt1%3A1%3A2.json?t=1"
         );
     }

@@ -398,6 +398,15 @@ struct HistoryEntry {
 
 impl HistoryEntry {
     /// Where to resume, unless the episode was (nearly) finished.
+    /// How far through the episode or film playback got, from 0 to 1.
+    fn fraction(&self) -> f32 {
+        if self.duration > 0.0 {
+            (self.position / self.duration).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        }
+    }
+
     fn resume_point(&self) -> f64 {
         let finished = self.duration > 0.0 && self.position > self.duration - 90.0;
         if self.position > 10.0 && !finished {
@@ -1285,7 +1294,6 @@ fn nav_action(ui: &mut Ui, icon: Icon, text: Option<&str>, primary: bool) -> Res
 enum Icon {
     Search,
     Bookmark,
-    BookmarkFilled,
     Gear,
     Info,
     Play,
@@ -1313,7 +1321,7 @@ fn draw_icon(painter: &Painter, icon: Icon, center: Pos2, size: f32, color: Colo
                 stroke,
             );
         }
-        Icon::Bookmark | Icon::BookmarkFilled => {
+        Icon::Bookmark => {
             let points = vec![
                 center + vec2(-half * 0.62, -half * 0.9),
                 center + vec2(half * 0.62, -half * 0.9),
@@ -1321,18 +1329,6 @@ fn draw_icon(painter: &Painter, icon: Icon, center: Pos2, size: f32, color: Colo
                 center + vec2(0.0, half * 0.42),
                 center + vec2(-half * 0.62, half * 0.9),
             ];
-            if matches!(icon, Icon::BookmarkFilled) {
-                painter.add(Shape::convex_polygon(
-                    points[..4].to_vec(),
-                    color,
-                    Stroke::NONE,
-                ));
-                painter.add(Shape::convex_polygon(
-                    vec![points[0], points[3], points[4]],
-                    color,
-                    Stroke::NONE,
-                ));
-            }
             painter.add(Shape::closed_line(points, stroke));
         }
         Icon::Gear => {
@@ -1838,7 +1834,10 @@ impl eframe::App for Vortex {
             mpv.prepare(frame);
         }
         #[cfg(debug_assertions)]
-        self.debug_autoplay(ctx);
+        {
+            self.debug_autoplay(ctx);
+            self.debug_details();
+        }
         if self.profile_gate(ctx) {
             return;
         }
@@ -2472,10 +2471,18 @@ impl Vortex {
         });
         let (pengu_input, pengu_invalid) = (&mut self.pengu_input, &mut self.pengu_invalid);
         card(ui, "Sources", &mut |ui| {
-            ui.label(RichText::new("Where Vortex finds streams").size(13.0).color(MUTED));
+            ui.label(
+                RichText::new("Where Vortex finds streams")
+                    .size(13.0)
+                    .color(MUTED),
+            );
             ui.add_space(10.0);
             ui.label(RichText::new("Vortex servers").font(semibold(15.0)));
-            ui.label(RichText::new("Built in · always on").size(13.0).color(MUTED));
+            ui.label(
+                RichText::new("Built in · always on")
+                    .size(13.0)
+                    .color(MUTED),
+            );
             ui.add_space(14.0);
             let configured = !preferences.pengu_link.is_empty();
             ui.horizontal(|ui| {
@@ -2527,7 +2534,9 @@ impl Vortex {
             }
             ui.horizontal(|ui| {
                 if !configured
-                    && ui.add_enabled(!pengu_input.trim().is_empty(), Button::new("Save link")).clicked()
+                    && ui
+                        .add_enabled(!pengu_input.trim().is_empty(), Button::new("Save link"))
+                        .clicked()
                 {
                     match pengu::normalize_link(pengu_input) {
                         Some(link) => {
@@ -3111,6 +3120,10 @@ impl Vortex {
         };
         let title = detail.title().clone();
         let expanded = detail.expanded;
+        let credit = match &detail.metadata {
+            Load::Ready(info) => info.credit(),
+            _ => None,
+        };
         let logo = self.title_logo(&title);
         let saved = self.is_saved(&title);
         let resume = self
@@ -3138,7 +3151,7 @@ impl Vortex {
         } else {
             "Play".to_owned()
         };
-        let actions = self.detail_hero(ui, &title, logo, saved, expanded, &play_label);
+        let actions = self.detail_hero(ui, &title, logo, saved, expanded, &play_label, credit);
         if actions.back {
             self.back_from_title();
             return;
@@ -3187,17 +3200,26 @@ impl Vortex {
                     }
                     _ => {}
                 }
+                // The app's section order: cast, trailers, episodes, then more like this.
+                extras = detail_extras(ui, detail, &mut self.art, &self.network);
                 if title.kind() == Kind::Tv && matches!(detail.metadata, Load::Ready(_)) {
                     let active = self.playback.as_ref().map(|playback| playback.episode);
-                    episodes = episodes_section(ui, detail, &mut self.art, &self.network, active);
-                    ui.add_space(36.0);
+                    let progress = self
+                        .history
+                        .iter()
+                        .find(|entry| entry.title.key() == title.key())
+                        .map(|entry| ((entry.season, entry.episode), entry.fraction()));
+                    episodes = episodes_section(
+                        ui,
+                        detail,
+                        &mut self.art,
+                        &self.network,
+                        active,
+                        progress,
+                    );
+                    ui.add_space(40.0);
                 }
-                extras = detail_extras(ui, detail, &mut self.art, &self.network);
-                let heading = if title.kind() == Kind::Tv {
-                    "Recommended TV shows"
-                } else {
-                    "Recommended movies"
-                };
+                let heading = "More like this";
                 let has_items =
                     matches!(&detail.recommendations, Load::Ready(items) if !items.is_empty());
                 let (_, movement) =
@@ -3217,11 +3239,7 @@ impl Vortex {
                         );
                     }
                     Load::Ready(_) => {
-                        status(
-                            ui,
-                            "No recommendations are available for this title.",
-                            false,
-                        );
+                        status(ui, "Nothing similar is available for this title.", false);
                     }
                     Load::Failed(error) => retry_recommendations = status(ui, error, true),
                     _ => loading(ui, "Loading recommendations…"),
@@ -3246,7 +3264,9 @@ impl Vortex {
         }
     }
 
-    /// The website's title hero: artwork, centred logo, metadata, actions and overview.
+    /// The app's wide title hero: artwork fading in from the left, and at the bottom left the
+    /// logo, facts, genres, credit, overview, and the Play pill with its actions menu.
+    #[allow(clippy::too_many_arguments)]
     fn detail_hero(
         &mut self,
         ui: &mut Ui,
@@ -3255,12 +3275,13 @@ impl Vortex {
         saved: bool,
         expanded: bool,
         play_label: &str,
+        credit: Option<(&'static str, String)>,
     ) -> HeroActions {
         let mut actions = HeroActions::default();
         let width = ui.available_width();
-        let compact = width < 820.0;
+        let compact = width < 760.0;
         let inset = f32::from(gutter(width));
-        let column = (width - 2.0 * inset).min(700.0);
+        let column = (width - 2.0 * inset).min(760.0);
         let screen = ui.ctx().content_rect().height();
         let logo_texture = match &logo {
             Some(Some(url)) => self
@@ -3271,36 +3292,60 @@ impl Vortex {
         };
         let logo_failed = matches!(&logo, Some(Some(url)) if self.art.failed(url));
         let show_text = matches!(logo, Some(None)) || logo_failed;
-        let logo_box = vec2(column.min(420.0), if compact { 96.0 } else { 140.0 });
+        let logo_box = if compact {
+            vec2(column.min(320.0), 90.0)
+        } else {
+            vec2(column.min(560.0), 120.0)
+        };
         let logo_size = logo_texture.as_ref().map(|texture| {
             let size = texture.size_vec2();
-            let scale = (logo_box.x / size.x).min(logo_box.y / size.y);
-            size * scale
+            size * (logo_box.x / size.x).min(logo_box.y / size.y)
         });
-        let name = centered_text(
+        let name = fitted_text(
             ui,
             title.name(),
-            display(if compact { 36.0 } else { 50.0 }),
+            display(if compact { 34.0 } else { 48.0 }),
             TEXT,
             column,
             3,
         );
-        let genres = title
+        let facts = detail_facts(ui, title, column, compact);
+        let genres_text = title
             .genres
             .iter()
+            .take(4)
             .map(|genre| genre.name.as_str())
             .collect::<Vec<_>>()
-            .join(" · ");
-        let genres = centered_text(ui, &genres, FontId::proportional(15.0), MUTED, column, 1);
-        let facts = detail_facts(ui, title, column);
+            .join(" • ");
+        let genres = fitted_text(
+            ui,
+            &genres_text,
+            semibold(if compact { 13.5 } else { 14.0 }),
+            SOFT_TEXT,
+            column,
+            1,
+        );
+        let credit = credit.map(|(label, names)| {
+            let mut job = text::LayoutJob::default();
+            let format = |font: FontId, color: Color32| text::TextFormat {
+                font_id: font,
+                color,
+                ..Default::default()
+            };
+            job.append(label, 0.0, format(semibold(14.0), MUTED));
+            job.append(&names, 8.0, format(medium(14.0), TEXT));
+            job.wrap.max_width = column;
+            job.wrap.max_rows = 1;
+            ui.painter().layout_job(job)
+        });
         let overview_text = title.overview.as_deref().unwrap_or_default();
-        let overview = centered_text(
+        let overview = fitted_text(
             ui,
             overview_text,
-            FontId::proportional(if compact { 15.0 } else { 17.0 }),
-            Color32::from_rgb(180, 183, 192),
+            FontId::proportional(if compact { 15.0 } else { 16.0 }),
+            SOFT_TEXT,
             column,
-            if expanded { 60 } else { 3 },
+            if expanded { 60 } else { 4 },
         );
         let can_expand = expanded || overview.elided;
         let title_height = match logo_size {
@@ -3308,28 +3353,37 @@ impl Vortex {
             None if show_text => name.size().y,
             None => logo_box.y * 0.6,
         };
-        let button_height = if compact { 46.0 } else { 52.0 };
-        let mut block = title_height + 18.0;
-        if !genres.is_empty() {
-            block += genres.size().y + 8.0;
+        let button = if compact { 52.0 } else { 56.0 };
+        let mut block = title_height;
+        if !facts.is_empty() {
+            block += 20.0 + facts.size().y;
         }
-        block += facts.size().y + 24.0 + button_height + 26.0 + overview.size().y;
-        if can_expand {
-            block += 30.0;
+        if !genres_text.is_empty() {
+            block += 12.0 + genres.size().y;
         }
-        let top_space = NAV_HEIGHT + 56.0;
-        let height = (screen * 0.8)
-            .clamp(470.0, 800.0)
-            .max(top_space + block + 70.0);
+        if let Some(credit) = &credit {
+            block += 8.0 + credit.size().y;
+        }
+        if !overview_text.is_empty() {
+            block += 16.0 + overview.size().y;
+            if can_expand {
+                block += 26.0;
+            }
+        }
+        block += 28.0 + button;
+        let top_space = NAV_HEIGHT + 64.0;
+        let bottom_space = 40.0;
+        let minimum: f32 = if compact { 460.0 } else { 660.0 };
+        let height = (screen * 0.86)
+            .clamp(minimum.min(screen), 760.0)
+            .max(top_space + block + bottom_space);
         let (hero, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         let visible = ui.is_rect_visible(hero);
         let image = self
             .art
             .get(&self.network, visible, title.backdrop())
             .cloned();
-        backdrop(ui.painter(), hero, image.as_ref());
-        ui.painter()
-            .rect_filled(hero, 0, Color32::from_black_alpha(40));
+        hero_artwork(ui.painter(), hero, image.as_ref(), compact);
 
         let mut back = ui.new_child(
             UiBuilder::new()
@@ -3347,125 +3401,354 @@ impl Vortex {
         };
         actions.back = back_pill(&mut back, back_text);
 
-        let available = hero.bottom() - 50.0 - (hero.top() + top_space);
-        let mut y = hero.top() + top_space + ((available - block) / 2.0).max(0.0);
-        let center = hero.center().x;
+        let left = hero.left() + inset;
+        let mut y = hero.bottom() - bottom_space - block;
         let painter = ui.painter().clone();
         if let (Some(texture), Some(size)) = (&logo_texture, logo_size) {
             painter.image(
                 texture.id(),
-                Rect::from_min_size(pos2(center - size.x / 2.0, y), size),
+                Rect::from_min_size(pos2(left, y), size),
                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                 Color32::WHITE,
             );
         } else if show_text {
-            painter.galley(pos2(center, y), name, TEXT);
+            painter.galley(pos2(left, y), name, TEXT);
         }
-        y += title_height + 18.0;
-        if !genres.is_empty() {
+        y += title_height;
+        if !facts.is_empty() {
+            y += 20.0;
+            let height = facts.size().y;
+            painter.galley(pos2(left, y), facts, TEXT);
+            y += height;
+        }
+        if !genres_text.is_empty() {
+            y += 12.0;
             let height = genres.size().y;
-            painter.galley(pos2(center, y), genres, MUTED);
-            y += height + 8.0;
+            painter.galley(pos2(left, y), genres, SOFT_TEXT);
+            y += height;
         }
-        let facts_height = facts.size().y;
-        painter.galley(pos2(center, y), facts, TEXT);
-        y += facts_height + 24.0;
-        let play_width = action_width(ui, play_label, button_height);
-        let save_label = if saved {
-            "In library"
-        } else {
-            "Add to library"
-        };
-        let save_width = action_width(ui, save_label, button_height);
-        let left = center - (play_width + 12.0 + save_width) / 2.0;
-        actions.play = action_button(
-            ui,
-            Rect::from_min_size(pos2(left, y), vec2(play_width, button_height)),
-            "detail play",
-            Icon::Play,
-            play_label,
-            true,
-            !title.upcoming(),
-        );
-        actions.save = action_button(
+        if let Some(credit) = credit {
+            y += 8.0;
+            let height = credit.size().y;
+            painter.galley(pos2(left, y), credit, TEXT);
+            y += height;
+        }
+        if !overview_text.is_empty() {
+            y += 16.0;
+            let height = overview.size().y;
+            painter.galley(pos2(left, y), overview, SOFT_TEXT);
+            y += height;
+            if can_expand {
+                let text = if expanded { "Show less" } else { "Read more" };
+                let galley = painter.layout_no_wrap(text.to_owned(), semibold(14.0), TEXT);
+                let rect =
+                    Rect::from_min_size(pos2(left - 4.0, y + 4.0), galley.size() + vec2(8.0, 4.0));
+                let response =
+                    ui.interact(rect, ui.make_persistent_id("read more"), Sense::click());
+                painter.galley(rect.min + vec2(4.0, 2.0), galley, TEXT);
+                actions.expand = response.on_hover_cursor(CursorIcon::PointingHand).clicked();
+                y += 26.0;
+            }
+        }
+        y += 28.0;
+        self.detail_actions(
             ui,
             Rect::from_min_size(
-                pos2(left + play_width + 12.0, y),
-                vec2(save_width, button_height),
+                pos2(left, y),
+                vec2(column.min(if compact { 420.0 } else { 520.0 }), button),
             ),
-            "detail save",
-            if saved {
-                Icon::BookmarkFilled
-            } else {
-                Icon::Bookmark
-            },
-            save_label,
-            false,
-            true,
+            title,
+            saved,
+            play_label,
+            &mut actions,
         );
-        y += button_height + 26.0;
-        let overview_height = overview.size().y;
-        painter.galley(pos2(center, y), overview, TEXT);
-        y += overview_height + 8.0;
-        if can_expand {
-            let text = if expanded { "Show less" } else { "Read more" };
-            let galley = painter.layout_no_wrap(text.to_owned(), semibold(14.0), TEXT);
-            let rect = Rect::from_center_size(
-                pos2(center, y + galley.size().y / 2.0),
-                galley.size() + vec2(12.0, 6.0),
-            );
-            let response = ui.interact(rect, ui.make_persistent_id("read more"), Sense::click());
-            painter.galley(rect.center() - galley.size() / 2.0, galley, TEXT);
-            actions.expand = response.on_hover_cursor(CursorIcon::PointingHand).clicked();
-        }
-        if title.kind() == Kind::Tv || title.upcoming() {
-            ui.add_space(12.0);
-        }
         actions
+    }
+
+    /// The app's action row: a wide Play pill, then a "…" button that slides out Add to
+    /// library and Share.
+    fn detail_actions(
+        &self,
+        ui: &mut Ui,
+        row: Rect,
+        title: &Title,
+        saved: bool,
+        play_label: &str,
+        actions: &mut HeroActions,
+    ) {
+        let button = row.height();
+        let gap = 12.0;
+        let menu_id = ui.make_persistent_id(("detail actions", title.key()));
+        let open = ui
+            .data(|data| data.get_temp::<bool>(menu_id))
+            .unwrap_or(false);
+        let progress = ui.ctx().animate_bool_with_time_and_easing(
+            menu_id.with("progress"),
+            open,
+            0.24,
+            emath::easing::cubic_out,
+        );
+        let secondary: [(&str, &str); 2] = [
+            (
+                "library",
+                if saved {
+                    "Remove from library"
+                } else {
+                    "Add to library"
+                },
+            ),
+            ("share", "Copy link"),
+        ];
+        let secondary_width = secondary.len() as f32 * (button + gap) * progress;
+        let play = Rect::from_min_size(
+            row.min,
+            vec2(row.width() - button - gap - secondary_width, button),
+        );
+        let enabled = !title.upcoming();
+        let response = ui.interact(play, ui.make_persistent_id("detail play"), Sense::click());
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, play_label));
+        let hovered = enabled && (response.hovered() || response.has_focus());
+        let painter = ui.painter();
+        let (fill, ink) = if !enabled {
+            (Color32::from_white_alpha(30), TEXT)
+        } else if hovered {
+            (Color32::from_rgb(222, 222, 226), INK)
+        } else {
+            (TEXT, INK)
+        };
+        painter.rect_filled(play, button / 2.0, fill);
+        let galley = painter.layout_no_wrap(play_label.to_owned(), semibold(16.0), ink);
+        let icon = 18.0;
+        let total = icon + 8.0 + galley.size().x;
+        let start = play.center().x - total / 2.0;
+        if enabled {
+            play_icon(
+                painter,
+                pos2(start + icon / 2.0 + 1.0, play.center().y),
+                icon,
+                ink,
+            );
+        } else {
+            draw_icon(
+                painter,
+                Icon::Info,
+                pos2(start + icon / 2.0, play.center().y),
+                icon,
+                ink,
+            );
+        }
+        painter.galley(
+            pos2(start + icon + 8.0, play.center().y - galley.size().y / 2.0),
+            galley,
+            ink,
+        );
+        actions.play = enabled && response.on_hover_cursor(CursorIcon::PointingHand).clicked();
+
+        let mut x = play.right() + gap;
+        if progress > 0.01 {
+            for (kind, hint) in secondary {
+                let slot = Rect::from_min_size(pos2(x, row.top()), vec2(button * progress, button));
+                x += (button + gap) * progress;
+                let response = ui
+                    .interact(slot, menu_id.with(kind), Sense::click())
+                    .on_hover_text(hint)
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                let active = kind == "library" && saved;
+                let radius = button / 2.0 * (0.86 + 0.14 * progress);
+                let painter = ui.painter_at(slot);
+                let (fill, ink) = if active {
+                    (TEXT, INK)
+                } else {
+                    (
+                        Color32::from_white_alpha(if response.hovered() { 48 } else { 30 }),
+                        TEXT,
+                    )
+                };
+                painter.circle_filled(slot.center(), radius, fill.gamma_multiply(progress));
+                let ink = ink.gamma_multiply(progress);
+                match kind {
+                    "library" if saved => check_icon(&painter, slot.center(), 18.0, ink),
+                    "library" => plus_icon(&painter, slot.center(), 18.0, ink),
+                    _ => share_icon(&painter, slot.center(), 18.0, ink),
+                }
+                if response.clicked() {
+                    match kind {
+                        "library" => actions.save = true,
+                        _ => {
+                            let kind = if title.kind() == Kind::Tv {
+                                "tv"
+                            } else {
+                                "movie"
+                            };
+                            ui.ctx().copy_text(format!(
+                                "https://www.themoviedb.org/{kind}/{}",
+                                title.id
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        let more = Rect::from_min_size(
+            pos2(play.right() + gap + secondary_width, row.top()),
+            Vec2::splat(button),
+        );
+        let response = ui
+            .interact(more, menu_id.with("more"), Sense::click())
+            .on_hover_text(if open {
+                "Fewer actions"
+            } else {
+                "More actions"
+            })
+            .on_hover_cursor(CursorIcon::PointingHand);
+        let painter = ui.painter();
+        let fill = if open {
+            TEXT
+        } else {
+            Color32::from_white_alpha(if response.hovered() { 48 } else { 30 })
+        };
+        painter.circle_filled(more.center(), button / 2.0, fill);
+        // Three dots that turn upright as the menu opens.
+        let angle = std::f32::consts::FRAC_PI_2 * progress;
+        let step = vec2(angle.cos(), angle.sin()) * 6.0;
+        for offset in [-1.0, 0.0, 1.0] {
+            painter.circle_filled(
+                more.center() + step * offset,
+                2.2,
+                if open { INK } else { TEXT },
+            );
+        }
+        if response.clicked() {
+            ui.data_mut(|data| data.insert_temp(menu_id, !open));
+        }
     }
 }
 
-/// Year, rating and runtime or season count, with the website's small icons.
-fn detail_facts(ui: &Ui, title: &Title, width: f32) -> std::sync::Arc<Galley> {
+/// The app's wide hero artwork: the backdrop, faded into the page from the left and at the
+/// bottom so the text over it reads. Narrow windows fade from the bottom only, like the phone.
+fn hero_artwork(painter: &Painter, rect: Rect, art: Option<&TextureHandle>, compact: bool) {
+    painter.rect_filled(rect, 0, BACKGROUND);
+    if let Some(art) = art {
+        cover(painter, rect, art, 0);
+    }
+    let page = |alpha: f32| {
+        let [r, g, b, _] = BACKGROUND.to_array();
+        Color32::from_rgba_unmultiplied(r, g, b, (alpha * 255.0).round() as u8)
+    };
+    if !compact {
+        // The app's side fade stops: 0, 12, 34, 62, 86 and 100 % of the width.
+        let stops = [
+            (0.0, 1.0),
+            (0.12, 0.98),
+            (0.34, 0.82),
+            (0.62, 0.35),
+            (0.86, 0.06),
+            (1.0, 0.0),
+        ];
+        for pair in stops.windows(2) {
+            let (x0, a0) = pair[0];
+            let (x1, a1) = pair[1];
+            let band = Rect::from_min_max(
+                pos2(rect.left() + rect.width() * x0, rect.top()),
+                pos2(rect.left() + rect.width() * x1, rect.bottom()),
+            );
+            fade(painter, band, [page(a0), page(a1), page(a1), page(a0)]);
+        }
+    }
+    // A soft top shade for the back button, and the fade into the page below.
+    fade(
+        painter,
+        Rect::from_min_size(rect.min, vec2(rect.width(), 160.0)),
+        [page(0.55), page(0.55), page(0.0), page(0.0)],
+    );
+    let split = rect.top() + rect.height() * if compact { 0.35 } else { 0.6 };
+    fade(
+        painter,
+        Rect::from_min_max(pos2(rect.left(), split), rect.max),
+        [page(0.0), page(0.0), page(1.0), page(1.0)],
+    );
+}
+
+/// Year, seasons or runtime and the rating, bold and spaced like the app's hero row.
+fn detail_facts(ui: &Ui, title: &Title, width: f32, compact: bool) -> std::sync::Arc<Galley> {
     let mut job = text::LayoutJob::default();
-    let format = |font: FontId, color: Color32| text::TextFormat {
-        font_id: font,
+    let font = strong(if compact { 14.5 } else { 16.0 });
+    let format = |color: Color32| text::TextFormat {
+        font_id: font.clone(),
         color,
         ..Default::default()
     };
-    let mut first = true;
-    let mut fact = |job: &mut text::LayoutJob, icon: &str, value: &str, color: Color32| {
-        if !first {
-            job.append("     ", 0.0, format(FontId::proportional(15.0), MUTED));
-        }
-        first = false;
-        job.append(icon, 0.0, format(FontId::proportional(14.0), color));
-        job.append(value, 0.0, format(medium(15.5), color));
+    let fact = |job: &mut text::LayoutJob, value: &str, color: Color32| {
+        let space = if job.text.is_empty() { 0.0 } else { 16.0 };
+        job.append(value, space, format(color));
     };
     if !title.year().is_empty() {
-        fact(&mut job, "", title.year(), SOFT_TEXT);
-    }
-    if let Some(rating) = title.rating() {
-        fact(&mut job, "★ ", &rating, TEXT);
+        fact(&mut job, title.year(), TEXT);
     }
     if title.kind() == Kind::Movie {
         if let Some(runtime) = title.runtime.filter(|minutes| *minutes > 0) {
-            fact(&mut job, "", &format!("{runtime}m"), MUTED);
+            fact(&mut job, &runtime_label(runtime), TEXT);
         }
     } else if let Some(seasons) = title.number_of_seasons.filter(|count| *count > 0) {
         let unit = if seasons == 1 { "Season" } else { "Seasons" };
-        fact(&mut job, "", &format!("{seasons} {unit}"), MUTED);
+        fact(&mut job, &format!("{seasons} {unit}"), TEXT);
+    }
+    if let Some(rating) = title.rating() {
+        fact(&mut job, &format!("★ {rating}"), RATING);
     }
     if title.upcoming() {
         let date = title
             .premiere_date()
             .map(|date| format!("Coming {date}"))
             .unwrap_or_else(|| "Coming soon".to_owned());
-        fact(&mut job, "", &date, TEXT);
+        fact(&mut job, &date, TEXT);
     }
     job.wrap.max_width = width;
-    job.halign = Align::Center;
     ui.painter().layout_job(job)
+}
+
+/// "2h 19m", or "45m" under an hour, like the app's runtime label.
+fn runtime_label(minutes: u32) -> String {
+    match (minutes / 60, minutes % 60) {
+        (0, minutes) => format!("{minutes}m"),
+        (hours, 0) => format!("{hours}h"),
+        (hours, minutes) => format!("{hours}h {minutes}m"),
+    }
+}
+
+fn plus_icon(painter: &Painter, center: Pos2, size: f32, color: Color32) {
+    let h = size * 0.42;
+    let stroke = Stroke::new(2.0_f32, color);
+    painter.line_segment([center - vec2(h, 0.0), center + vec2(h, 0.0)], stroke);
+    painter.line_segment([center - vec2(0.0, h), center + vec2(0.0, h)], stroke);
+}
+
+fn check_icon(painter: &Painter, center: Pos2, size: f32, color: Color32) {
+    let h = size / 2.0;
+    painter.add(Shape::line(
+        vec![
+            center + vec2(-h * 0.75, 0.0),
+            center + vec2(-h * 0.2, h * 0.55),
+            center + vec2(h * 0.8, -h * 0.55),
+        ],
+        Stroke::new(2.2_f32, color),
+    ));
+}
+
+/// Material's Share: three dots joined by two lines.
+fn share_icon(painter: &Painter, center: Pos2, size: f32, color: Color32) {
+    let h = size / 2.0;
+    let (a, b, c) = (
+        center + vec2(h * 0.6, -h * 0.65),
+        center + vec2(-h * 0.6, 0.0),
+        center + vec2(h * 0.6, h * 0.65),
+    );
+    let stroke = Stroke::new(1.6_f32, color);
+    painter.line_segment([a, b], stroke);
+    painter.line_segment([b, c], stroke);
+    for point in [a, b, c] {
+        painter.circle_filled(point, h * 0.26, color);
+    }
 }
 
 fn server_name(index: usize) -> &'static str {
@@ -3475,18 +3758,20 @@ fn server_name(index: usize) -> &'static str {
         .map_or("Auto · Fastest server", |server| server.label())
 }
 
-/// Seasons and the selected season's episodes. Returns an episode to play and a season to show.
+/// The app's episode browser: season chips, then the season's episodes as wide cards in a
+/// row. Returns an episode to play and a season to show.
 fn episodes_section(
     ui: &mut Ui,
     detail: &Detail,
     art: &mut Artwork,
     network: &Network,
     active: Option<(u32, u32)>,
+    progress: Option<((u32, u32), f32)>,
 ) -> (Option<(u32, u32)>, Option<u32>) {
     let title = detail.title();
     let mut play = None;
     let mut choose = None;
-    // Like the website, list specials only when a show has nothing else.
+    // Like the app, list specials only when a show has nothing else.
     let mut seasons: Vec<_> = title
         .seasons
         .iter()
@@ -3502,42 +3787,91 @@ fn episodes_section(
     if seasons.is_empty() {
         return (None, None);
     }
-    section_heading(ui, &format!("Seasons ({})", seasons.len()), 22.0);
-    ui.add_space(14.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
-        for season in &seasons {
-            let selected = detail.season == Some(season.season_number);
-            if pill(ui, &season.name, selected, 36.0, 14.0).clicked() && !selected {
-                choose = Some(season.season_number);
-            }
-        }
-    });
-    ui.add_space(30.0);
-    let season_name = detail
-        .season
-        .and_then(|number| seasons.iter().find(|season| season.season_number == number))
-        .map(|season| season.name.clone())
-        .unwrap_or_default();
-    match (&detail.episodes, detail.season) {
-        (Load::Ready(episodes), Some(season)) if !episodes.is_empty() => {
+    let rail_id = ui.make_persistent_id(("episodes", detail.season));
+    let offset = ui
+        .ctx()
+        .data(|data| data.get_temp::<f32>(rail_id))
+        .unwrap_or(0.0);
+    let has_episodes = matches!(&detail.episodes, Load::Ready(items) if !items.is_empty());
+    let (_, movement) = row_header(ui, "Episodes", false, has_episodes, offset);
+    ui.add_space(10.0);
+    // Season chips: the chosen one bold on a soft fill, the others muted.
+    ScrollArea::horizontal()
+        .id_salt("season chips")
+        .auto_shrink([false, true])
+        .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(ui, |ui| {
             ui.horizontal(|ui| {
-                section_heading(ui, &format!("Episodes ({})", episodes.len()), 22.0);
-                ui.label(RichText::new(season_name).size(15.0).color(MUTED));
-            });
-            ui.add_space(16.0);
-            let gap = 16.0;
-            let width = ui.available_width();
-            let columns = ((width + gap) / (300.0 + gap)).floor().clamp(1.0, 4.0) as usize;
-            let card = ((width - gap * (columns - 1) as f32) / columns as f32).floor();
-            let height = card * 9.0 / 16.0 + 112.0;
-            ui.spacing_mut().item_spacing = vec2(gap, gap);
-            visible_grid(ui, episodes, columns, height, gap, |ui, episode| {
-                let key = (season, episode.episode_number);
-                if episode_card(ui, art, network, episode, card, active == Some(key)) {
-                    play = Some(key);
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for season in &seasons {
+                    let selected = detail.season == Some(season.season_number);
+                    let font = if selected {
+                        strong(16.0)
+                    } else {
+                        semibold(16.0)
+                    };
+                    let color = if selected { TEXT } else { MUTED };
+                    let galley = ui
+                        .painter()
+                        .layout_no_wrap(season.name.clone(), font, color);
+                    let (rect, response) =
+                        ui.allocate_exact_size(galley.size() + vec2(28.0, 16.0), Sense::click());
+                    if selected {
+                        ui.painter()
+                            .rect_filled(rect, 12, Color32::from_white_alpha(26));
+                    } else if response.hovered() {
+                        ui.painter()
+                            .rect_filled(rect, 12, Color32::from_white_alpha(12));
+                    }
+                    ui.painter()
+                        .galley(rect.min + vec2(14.0, 8.0), galley, color);
+                    if response.on_hover_cursor(CursorIcon::PointingHand).clicked() && !selected {
+                        choose = Some(season.season_number);
+                    }
                 }
             });
+        });
+    ui.add_space(16.0);
+    match (&detail.episodes, detail.season) {
+        (Load::Ready(episodes), Some(season)) if !episodes.is_empty() => {
+            let width = ui.available_width();
+            let size = if width >= 1100.0 {
+                vec2(420.0, 256.0)
+            } else if width >= 760.0 {
+                vec2(384.0, 236.0)
+            } else {
+                vec2(300.0, 186.0)
+            };
+            let gap = if width >= 1100.0 { 18.0 } else { 16.0 };
+            let row = horizontal_rail(ui, offset, movement, size.x + gap)
+                .id_salt(rail_id)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    ui.horizontal_top(|ui| {
+                        for episode in episodes {
+                            let key = (season, episode.episode_number);
+                            let watched = progress
+                                .filter(|(at, _)| *at == key)
+                                .map(|(_, fraction)| fraction);
+                            if episode_card(
+                                ui,
+                                art,
+                                network,
+                                season,
+                                episode,
+                                size,
+                                active == Some(key),
+                                watched,
+                            ) {
+                                play = Some(key);
+                            }
+                        }
+                    });
+                });
+            if row.state.offset.x != offset {
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(rail_id, row.state.offset.x));
+            }
         }
         (Load::Loading(_), _) => loading(ui, "Loading episodes…"),
         (Load::Failed(error), current) => {
@@ -3557,7 +3891,7 @@ struct ExtraActions {
     selected: Option<Trailer>,
 }
 
-/// "Trailers and clips" and "Cast", as on the website's title page.
+/// "Cast" then "Trailers", in the app's order.
 fn detail_extras(
     ui: &mut Ui,
     detail: &Detail,
@@ -3568,28 +3902,35 @@ fn detail_extras(
     let Load::Ready(details) = &detail.metadata else {
         return actions;
     };
-    if let Some(videos) = details
-        .videos
-        .as_ref()
-        .filter(|videos| !videos.results.is_empty())
-    {
-        detail_rail(ui, "trailers", "Trailers and clips", 272.0, |ui| {
-            for trailer in &videos.results {
-                if trailer_card(ui, art, network, trailer) {
-                    actions.selected = Some(trailer.clone());
-                }
-            }
-        });
-        ui.add_space(40.0);
-    }
     if let Some(credits) = details
         .credits
         .as_ref()
         .filter(|credits| !credits.cast.is_empty())
     {
-        detail_rail(ui, "cast", "Cast", 150.0, |ui| {
+        let compact = ui.available_width() < 760.0;
+        let (avatar, item) = if compact {
+            (90.0, 102.0)
+        } else {
+            (100.0, 112.0)
+        };
+        detail_rail(ui, "cast", "Cast", item + 4.0, |ui| {
+            ui.spacing_mut().item_spacing.x = 20.0;
             for member in &credits.cast {
-                cast_card(ui, art, network, member);
+                cast_card(ui, art, network, member, avatar, item);
+            }
+        });
+        ui.add_space(40.0);
+    }
+    if let Some(videos) = details
+        .videos
+        .as_ref()
+        .filter(|videos| !videos.results.is_empty())
+    {
+        detail_rail(ui, "trailers", "Trailers", 272.0, |ui| {
+            for trailer in &videos.results {
+                if trailer_card(ui, art, network, trailer) {
+                    actions.selected = Some(trailer.clone());
+                }
             }
         });
         ui.add_space(40.0);
@@ -3673,55 +4014,76 @@ fn trailer_card(ui: &mut Ui, art: &mut Artwork, network: &Network, trailer: &Tra
         .clicked()
 }
 
-fn cast_card(ui: &mut Ui, art: &mut Artwork, network: &Network, member: &catalog::CastMember) {
-    let (rect, response) = ui.allocate_exact_size(vec2(150.0, 262.0), Sense::hover());
+/// The app's cast item: a round portrait with the name and role centred below.
+fn cast_card(
+    ui: &mut Ui,
+    art: &mut Artwork,
+    network: &Network,
+    member: &catalog::CastMember,
+    avatar: f32,
+    width: f32,
+) {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, avatar + 62.0), Sense::hover());
     if ui.is_rect_visible(rect) {
+        let center = pos2(rect.center().x, rect.top() + avatar / 2.0);
         let painter = ui.painter();
-        painter.rect_filled(rect, 14, PANEL);
-        let portrait = Rect::from_min_size(rect.min, vec2(150.0, 200.0));
-        painter.rect_filled(
-            portrait,
-            CornerRadius {
-                nw: 14,
-                ne: 14,
-                sw: 0,
-                se: 0,
-            },
-            CARD,
-        );
-        if let Some(image) = art.get(network, true, member.portrait()) {
-            let source = image.size_vec2();
-            let target = portrait.width() / portrait.height();
-            let ratio = source.x / source.y;
-            let uv = if ratio > target {
-                vec2(target / ratio, 1.0)
-            } else {
-                vec2(1.0, ratio / target)
-            };
-            painter.add(
-                egui::epaint::RectShape::filled(
-                    portrait,
-                    CornerRadius {
-                        nw: 14,
-                        ne: 14,
-                        sw: 0,
-                        se: 0,
-                    },
-                    Color32::WHITE,
-                )
-                .with_texture(image.id(), Rect::from_center_size(pos2(0.5, 0.5), uv)),
-            );
+        painter.circle_filled(center, avatar / 2.0, CARD);
+        match art.get(network, true, member.portrait()) {
+            Some(image) => {
+                let source = image.size_vec2();
+                let ratio = source.x / source.y;
+                // A centred square of the portrait, a little above the middle where faces are.
+                let uv = if ratio > 1.0 {
+                    Rect::from_center_size(pos2(0.5, 0.5), vec2(1.0 / ratio, 1.0))
+                } else {
+                    let h = ratio;
+                    Rect::from_min_size(pos2(0.0, ((1.0 - h) * 0.3).max(0.0)), vec2(1.0, h))
+                };
+                let mut mesh = egui::Mesh::with_texture(image.id());
+                let steps = 48;
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: center,
+                    uv: uv.center(),
+                    color: Color32::WHITE,
+                });
+                for step in 0..=steps {
+                    let angle = std::f32::consts::TAU * step as f32 / steps as f32;
+                    let dir = vec2(angle.cos(), angle.sin());
+                    mesh.vertices.push(egui::epaint::Vertex {
+                        pos: center + dir * avatar / 2.0,
+                        uv: uv.center() + dir * uv.size() / 2.0,
+                        color: Color32::WHITE,
+                    });
+                    if step > 0 {
+                        mesh.add_triangle(0, step, step + 1);
+                    }
+                }
+                painter.add(Shape::mesh(mesh));
+            }
+            None => {
+                let initial = member.name.chars().next().unwrap_or('?').to_string();
+                painter.text(
+                    center,
+                    Align2::CENTER_CENTER,
+                    initial,
+                    strong(avatar * 0.36),
+                    MUTED,
+                );
+            }
         }
-        let name = fitted_text(ui, &member.name, strong(13.5), TEXT, 130.0, 1);
-        ui.painter().galley(
-            pos2(rect.left() + 10.0, portrait.bottom() + 12.0),
-            name,
-            TEXT,
+        painter.circle_stroke(
+            center,
+            avatar / 2.0,
+            Stroke::new(1.0_f32, Color32::from_white_alpha(18)),
         );
-        if let Some(role) = member.character.as_deref() {
-            let text = fitted_text(ui, role, FontId::proportional(12.5), MUTED, 130.0, 1);
+        let name = centered_text(ui, &member.name, semibold(15.0), TEXT, width, 2);
+        let name_height = name.size().y;
+        ui.painter()
+            .galley(pos2(rect.center().x, rect.top() + avatar + 8.0), name, TEXT);
+        if let Some(role) = member.character.as_deref().filter(|role| !role.is_empty()) {
+            let text = centered_text(ui, role, FontId::proportional(13.0), MUTED, width, 1);
             ui.painter().galley(
-                pos2(rect.left() + 10.0, portrait.bottom() + 32.0),
+                pos2(rect.center().x, rect.top() + avatar + 10.0 + name_height),
                 text,
                 MUTED,
             );
@@ -4002,96 +4364,163 @@ fn history_card(
     (opened && !removed, removed)
 }
 
+/// The app's wide episode card: the still fills the card under a dark fade, with the
+/// "S1 E3" badge, title, overview and date/runtime over it, and the watched progress.
+#[allow(clippy::too_many_arguments)]
 fn episode_card(
     ui: &mut Ui,
     art: &mut Artwork,
     network: &Network,
+    season: u32,
     episode: &Episode,
-    width: f32,
+    size: Vec2,
     active: bool,
+    watched: Option<f32>,
 ) -> bool {
-    let image_height = width * 9.0 / 16.0;
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(width, image_height + 112.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, active, &episode.name));
     if ui.is_rect_visible(rect) {
         let hovered = response.hovered() || response.has_focus();
         let painter = ui.painter();
-        painter.rect(
-            rect,
-            14,
-            if hovered { HOVER } else { PANEL },
-            Stroke::new(
-                1.0_f32,
-                if active {
-                    Color32::WHITE
-                } else {
-                    Color32::from_white_alpha(10)
-                },
-            ),
-            StrokeKind::Inside,
-        );
-        let picture = Rect::from_min_size(rect.min, vec2(width, image_height));
-        let top = CornerRadius {
-            nw: 14,
-            ne: 14,
-            sw: 0,
-            se: 0,
-        };
-        painter.rect_filled(picture, top, CARD);
+        let radius = 16;
+        painter.rect_filled(rect, radius, CARD);
         if let Some(image) = art.get(network, true, episode.still()) {
-            let source = image.size_vec2();
-            let target = picture.width() / picture.height();
-            let ratio = source.x / source.y;
-            let uv = if ratio > target {
-                vec2(target / ratio, 1.0)
-            } else {
-                vec2(1.0, ratio / target)
-            };
-            painter.add(
-                egui::epaint::RectShape::filled(picture, top, Color32::WHITE)
-                    .with_texture(image.id(), Rect::from_center_size(pos2(0.5, 0.5), uv)),
+            cover(painter, rect, image, radius);
+        }
+        // The app's bottom fade: clear to 42 %, then darkening to 92 % black.
+        let stops = [
+            (0.42, 0.0),
+            (0.56, 0.20),
+            (0.70, 0.45),
+            (0.84, 0.68),
+            (1.0, 0.92),
+        ];
+        for pair in stops.windows(2) {
+            let (y0, a0) = pair[0];
+            let (y1, a1) = pair[1];
+            let band = Rect::from_min_max(
+                pos2(rect.left(), rect.top() + rect.height() * y0),
+                pos2(rect.right(), rect.top() + rect.height() * y1),
             );
+            let (c0, c1) = (
+                Color32::from_black_alpha((a0 * 255.0) as u8),
+                Color32::from_black_alpha((a1 * 255.0) as u8),
+            );
+            fade(painter, band, [c0, c0, c1, c1]);
         }
-        if hovered || active {
-            painter.rect_filled(picture, top, Color32::from_black_alpha(70));
-            let play = Rect::from_center_size(picture.center(), vec2(46.0, 46.0));
-            painter.rect_filled(play, 12, Color32::WHITE);
-            play_icon(painter, play.center() + vec2(1.0, 0.0), 17.0, INK);
+        let compact = size.x < 340.0;
+        let pad = if compact { 12.0 } else { 16.0 };
+        let inner = rect.width() - 2.0 * pad;
+        let x = rect.left() + pad;
+        let mut bottom = rect.bottom() - if watched.is_some() { 18.0 } else { pad + 2.0 };
+        // From the bottom up: date and runtime, overview, title, badge.
+        let mut meta = episode
+            .air_date
+            .clone()
+            .filter(|date| !date.is_empty())
+            .unwrap_or_default();
+        if let Some(runtime) = episode.runtime.filter(|minutes| *minutes > 0) {
+            if !meta.is_empty() {
+                meta.push_str(" · ");
+            }
+            meta.push_str(&runtime_label(runtime));
         }
-        let number = if active {
-            format!("E{} · Playing", episode.episode_number)
-        } else {
-            format!("E{}", episode.episode_number)
-        };
-        let galley = painter.layout_no_wrap(number, semibold(12.0), Color32::WHITE);
-        let badge = Rect::from_min_size(
-            picture.left_bottom() + vec2(10.0, -32.0),
-            galley.size() + vec2(14.0, 8.0),
-        );
-        painter.rect_filled(badge, 7, Color32::from_black_alpha(190));
-        painter.galley(badge.center() - galley.size() / 2.0, galley, Color32::WHITE);
-        let x = rect.left() + 14.0;
-        let available = width - 28.0;
-        ui.painter().galley(
-            pos2(x, picture.bottom() + 12.0),
-            fitted_text(ui, &episode.name, strong(15.0), TEXT, available, 1),
+        if !meta.is_empty() {
+            let galley = fitted_text(ui, &meta, medium(12.0), SOFT_TEXT, inner, 1);
+            bottom -= galley.size().y;
+            ui.painter().galley(pos2(x, bottom), galley, SOFT_TEXT);
+            bottom -= 6.0;
+        }
+        if let Some(text) = episode.overview.as_deref().filter(|text| !text.is_empty()) {
+            let lines = if compact { 1 } else { 2 };
+            let galley = fitted_text(
+                ui,
+                text,
+                FontId::proportional(if compact { 13.0 } else { 14.0 }),
+                SOFT_TEXT,
+                inner,
+                lines,
+            );
+            bottom -= galley.size().y;
+            ui.painter().galley(pos2(x, bottom), galley, SOFT_TEXT);
+            bottom -= 6.0;
+        }
+        let name = fitted_text(
+            ui,
+            &episode.name,
+            display(if compact { 16.0 } else { 18.0 }),
             TEXT,
+            inner,
+            1,
         );
-        if let Some(text) = episode.overview.as_deref() {
-            ui.painter().galley(
-                pos2(x, picture.bottom() + 36.0),
-                fitted_text(ui, text, FontId::proportional(13.0), MUTED, available, 2),
-                MUTED,
+        bottom -= name.size().y;
+        ui.painter().galley(pos2(x, bottom), name, TEXT);
+        bottom -= 6.0;
+        let code = format!("S{season} E{}", episode.episode_number);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(code, semibold(11.0), Color32::WHITE);
+        let badge = Rect::from_min_size(
+            pos2(x, bottom - galley.size().y - 10.0),
+            galley.size() + vec2(20.0, 10.0),
+        );
+        let painter = ui.painter();
+        painter.rect_filled(badge, 8, Color32::from_black_alpha(107));
+        painter.galley(badge.min + vec2(10.0, 5.0), galley, Color32::WHITE);
+        if active {
+            let galley = painter.layout_no_wrap("Playing".to_owned(), semibold(11.0), INK);
+            let pill = Rect::from_min_size(
+                pos2(
+                    rect.right() - pad - galley.size().x - 20.0,
+                    rect.top() + pad,
+                ),
+                galley.size() + vec2(20.0, 10.0),
+            );
+            painter.rect_filled(pill, 8, TEXT);
+            painter.galley(pill.min + vec2(10.0, 5.0), galley, INK);
+        }
+        if let Some(fraction) = watched.filter(|fraction| *fraction > 0.0) {
+            let track = Rect::from_min_max(
+                pos2(x, rect.bottom() - 12.0),
+                pos2(rect.right() - pad, rect.bottom() - 8.0),
+            );
+            painter.rect_filled(track, 2, Color32::from_white_alpha(60));
+            painter.rect_filled(
+                Rect::from_min_max(
+                    track.min,
+                    pos2(
+                        track.left() + track.width() * fraction.min(1.0),
+                        track.bottom(),
+                    ),
+                ),
+                2,
+                ACCENT,
             );
         }
-        if let Some(date) = episode.air_date.as_deref() {
-            ui.painter().text(
-                pos2(x, rect.bottom() - 14.0),
-                Align2::LEFT_BOTTOM,
-                date,
-                FontId::proportional(12.0),
-                MUTED,
+        if hovered {
+            painter.rect_stroke(
+                rect,
+                radius,
+                Stroke::new(1.5_f32, Color32::from_white_alpha(90)),
+                StrokeKind::Inside,
+            );
+            let play = Rect::from_center_size(
+                rect.center() - vec2(0.0, rect.height() * 0.12),
+                Vec2::splat(52.0),
+            );
+            painter.circle_filled(play.center(), 26.0, Color32::from_black_alpha(140));
+            play_icon(
+                painter,
+                play.center() + vec2(2.0, 0.0),
+                18.0,
+                Color32::WHITE,
+            );
+        } else {
+            painter.rect_stroke(
+                rect,
+                radius,
+                Stroke::new(1.0_f32, Color32::from_white_alpha(20)),
+                StrokeKind::Inside,
             );
         }
     }
