@@ -49,16 +49,9 @@ pub enum Server {
 }
 
 impl Server {
-    /// Display order: "Server 1" first.
-    pub const ALL: [Server; 7] = [
-        Server::Rozgarlelo,
-        Server::Nxsha,
-        Server::Primesrc,
-        Server::Ythd,
-        Server::Vixsrc,
-        Server::Vidcore,
-        Server::Vidrock,
-    ];
+    /// The servers offered, as in the app: Server 1 and Server 2. (PenguPlay joins them once
+    /// its addon is added.) The others stay only so saved choices still load.
+    pub const ALL: [Server; 2] = [Server::Rozgarlelo, Server::Nxsha];
 
     pub fn label(self) -> &'static str {
         match self {
