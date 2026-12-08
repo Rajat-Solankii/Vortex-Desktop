@@ -12,16 +12,10 @@
 
 name: Desktop builds
 
+# Every push to main builds all three systems and posts them to Telegram.
 on:
   push:
     branches: [main]
-    tags: ['v*']
-  workflow_dispatch:
-    inputs:
-      telegram:
-        description: Post the packages to the Telegram channel
-        type: boolean
-        default: true
 
 permissions:
   contents: read
@@ -209,9 +203,8 @@ jobs:
   telegram:
     name: Post to Telegram
     needs: [windows, macos, linux]
-    # Release tags and manual runs post; pushes to main only build. Whatever built is posted
-    # even when another system failed.
-    if: ${{ !cancelled() && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.telegram)) }}
+    # Whatever built is posted, even when another system failed.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
@@ -236,7 +229,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           RESULTS: windows=${{ needs.windows.result }} macos=${{ needs.macos.result }} linux=${{ needs.linux.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          REF_NAME: ${{ github.ref_name }}
+          COMMIT_TITLE: ${{ github.event.head_commit.message }}
         run: |
           for name in TELEGRAM_API_ID TELEGRAM_API_HASH TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID; do
             if [ -z "${!name}" ]; then
@@ -248,7 +241,8 @@ jobs:
           shopt -s nullglob
           files=(packages/*Setup* packages/*portable* packages/*macos-arm64* packages/*macos-x64* packages/*linux*)
           if [ ${#files[@]} -eq 0 ]; then echo "No packages were built."; exit 1; fi
-          export HEADER="Vortex Desktop $REF_NAME (${GITHUB_SHA::7})
+          title=$(echo "$COMMIT_TITLE" | head -n 1)
+          export HEADER="Vortex Desktop ${GITHUB_SHA::7}: $title
           $RESULTS
           $RUN_URL"
           python -I source/scripts/telegram_upload.py "${files[@]}"
