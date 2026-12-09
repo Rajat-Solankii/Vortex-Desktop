@@ -43,6 +43,12 @@ pub enum Server {
     Vixsrc,
     Vidcore,
     Vidrock,
+    AnimeVortex2,
+    AnimeAniPmSub,
+    AnimeAniPmDub,
+    AnimeAniChanSub,
+    AnimeAniChanDub,
+    AnimeHeaven,
     /// PenguPlay, the optional addon source; never raced, only tried after the servers.
     Pengu,
     /// A download on this computer, played offline.
@@ -54,6 +60,16 @@ impl Server {
     /// its addon is added.) The others stay only so saved choices still load.
     pub const ALL: [Server; 2] = [Server::Rozgarlelo, Server::Nxsha];
 
+    /// Anime servers offered when playing an AniList anime title, in player list order.
+    pub const ANIME_ALL: [Server; 6] = [
+        Server::AnimeVortex2,
+        Server::AnimeAniPmSub,
+        Server::AnimeAniPmDub,
+        Server::AnimeAniChanSub,
+        Server::AnimeAniChanDub,
+        Server::AnimeHeaven,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Rozgarlelo => "Server 1 · Multi-audio",
@@ -63,6 +79,12 @@ impl Server {
             Self::Vixsrc => "Server 5",
             Self::Vidcore => "Server 6",
             Self::Vidrock => "Server 7",
+            Self::AnimeVortex2 => "Anime Server 1 · Multi-Language",
+            Self::AnimeAniPmSub => "Anime Server 2 · Sub",
+            Self::AnimeAniPmDub => "Anime Server 3 · Dub",
+            Self::AnimeAniChanSub => "Anime Server 4 · Sub",
+            Self::AnimeAniChanDub => "Anime Server 5 · Dub",
+            Self::AnimeHeaven => "Anime Server 6",
             Self::Pengu => "PenguPlay",
             Self::Downloaded => "Downloaded",
         }
@@ -77,6 +99,12 @@ impl Server {
             Self::Vixsrc => "Server 5",
             Self::Vidcore => "Server 6",
             Self::Vidrock => "Server 7",
+            Self::AnimeVortex2 => "Anime Server 1",
+            Self::AnimeAniPmSub => "Anime Server 2",
+            Self::AnimeAniPmDub => "Anime Server 3",
+            Self::AnimeAniChanSub => "Anime Server 4",
+            Self::AnimeAniChanDub => "Anime Server 5",
+            Self::AnimeHeaven => "Anime Server 6",
             Self::Pengu => "PenguPlay",
             Self::Downloaded => "Downloaded",
         }
@@ -97,18 +125,33 @@ impl Server {
             Self::Nxsha => 1_700.0,
             Self::Vidrock => 2_100.0,
             Self::Ythd => 4_500.0,
+            Self::AnimeAniPmSub | Self::AnimeAniPmDub => 800.0,
+            Self::AnimeAniChanSub | Self::AnimeAniChanDub => 1_200.0,
+            Self::AnimeHeaven => 1_500.0,
+            Self::AnimeVortex2 => 1_700.0,
             Self::Pengu => 9_000.0,
             Self::Downloaded => 0.0,
         }
     }
 
     pub fn embed_url(self, target: &Target) -> String {
-        let Target {
-            tmdb_id: id,
+        let Target::Tmdb {
+            id,
             season: s,
             episode: e,
             series,
-        } = *target;
+        } = *target
+        else {
+            if let Target::Anime {
+                anilist_id,
+                episode,
+                ..
+            } = *target
+            {
+                return crate::anime::descriptor_url(self, anilist_id, episode);
+            }
+            return String::new();
+        };
         match (self, series) {
             (Self::Nxsha, true) => format!("https://nxsha.space/embed/tv/{id}/{s}/{e}"),
             (Self::Nxsha, false) => format!("https://nxsha.space/embed/movie/{id}"),
@@ -130,19 +173,43 @@ impl Server {
             (Self::Vidcore, false) => format!("https://vidcore.io/embed/movie/{id}"),
             (Self::Vidrock, true) => format!("https://vidrock.net/embed/tv/{id}/{s}/{e}"),
             (Self::Vidrock, false) => format!("https://vidrock.net/embed/movie/{id}"),
+            (
+                Self::AnimeVortex2
+                | Self::AnimeAniPmSub
+                | Self::AnimeAniPmDub
+                | Self::AnimeAniChanSub
+                | Self::AnimeAniChanDub
+                | Self::AnimeHeaven,
+                _,
+            ) => String::new(),
             (Self::Pengu, _) => crate::pengu::WEBSITE_URL.to_owned(),
             (Self::Downloaded, _) => String::new(),
         }
     }
 }
 
-/// A movie, or one episode of a series.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Target {
-    pub tmdb_id: u32,
-    pub series: bool,
-    pub season: u32,
-    pub episode: u32,
+/// A movie, series episode, or AniList anime target.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Target {
+    Tmdb {
+        id: u32,
+        series: bool,
+        season: u32,
+        episode: u32,
+    },
+    Anime {
+        anilist_id: u32,
+        episode: u32,
+        english_title: Option<String>,
+        romaji_title: Option<String>,
+        preferred_title: String,
+    },
+}
+
+impl Target {
+    pub fn is_anime(&self) -> bool {
+        matches!(self, Self::Anime { .. })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -334,9 +401,12 @@ impl Extractor {
         preferred: Option<Server>,
         excluded: &[Server],
     ) -> Result<Media, String> {
+        if target.is_anime() {
+            return crate::anime::resolve(self, &target, preferred, excluded);
+        }
         let candidates = match preferred {
             Some(server) => vec![server],
-            None => self.race_order(target, excluded),
+            None => self.race_order(&target, excluded),
         };
         if candidates.is_empty() {
             return Err(
@@ -349,11 +419,13 @@ impl Extractor {
                 return Ok(media);
             }
         }
-        let winner = self.race(target, &candidates);
+        let winner = self.race(&target, &candidates);
         if let Some(media) = &winner
-            && target.series
+            && let Target::Tmdb {
+                id, series: true, ..
+            } = &target
         {
-            self.state().sticky.insert(target.tmdb_id, media.server);
+            self.state().sticky.insert(*id, media.server);
         }
         winner.ok_or_else(|| match preferred {
             Some(server) => format!(
@@ -372,11 +444,13 @@ impl Extractor {
         });
     }
 
-    fn race_order(&self, target: Target, excluded: &[Server]) -> Vec<Server> {
-        let sticky = target
-            .series
-            .then(|| self.state().sticky.get(&target.tmdb_id).copied())
-            .flatten();
+    fn race_order(&self, target: &Target, excluded: &[Server]) -> Vec<Server> {
+        let sticky = match target {
+            Target::Tmdb {
+                id, series: true, ..
+            } => self.state().sticky.get(id).copied(),
+            _ => None,
+        };
         let mut servers: Vec<Server> = Server::ALL
             .into_iter()
             .filter(|server| server.tries_http() && !excluded.contains(server))
@@ -394,7 +468,7 @@ impl Extractor {
         servers
     }
 
-    fn race(self: &Arc<Self>, target: Target, candidates: &[Server]) -> Option<Media> {
+    fn race(self: &Arc<Self>, target: &Target, candidates: &[Server]) -> Option<Media> {
         let (sender, results) = mpsc::channel::<Option<Media>>();
         let deadline = Instant::now() + RACE_BUDGET;
         let mut started = 0;
@@ -405,8 +479,9 @@ impl Extractor {
             if started < candidates.len() && (running == 0 || now >= next_start) {
                 let server = candidates[started];
                 let (extractor, sender) = (Arc::clone(self), sender.clone());
+                let embed_url = server.embed_url(target);
                 thread::spawn(move || {
-                    let _ = sender.send(extractor.extract(server, &server.embed_url(&target)));
+                    let _ = sender.send(extractor.extract(server, &embed_url));
                 });
                 next_start = now
                     + if started == 0 {
@@ -469,6 +544,9 @@ impl Extractor {
     /// Forgets a stream that resolved but would not play, so the next try starts fresh.
     pub fn invalidate(&self, media: &Media) {
         self.record(media.server, false, Duration::ZERO);
+        if media.embed_url.starts_with("anilumos://") {
+            crate::anime::invalidate_cached(&media.embed_url);
+        }
         let mut state = self.state();
         state.cache.remove(&media.embed_url);
         state.misses.remove(&media.embed_url);
@@ -1090,6 +1168,42 @@ fn normalize_url(base: &str, raw: &str) -> Option<String> {
     }
 }
 
+pub(crate) fn curl_command() -> std::process::Command {
+    let mut cmd = std::process::Command::new("curl");
+    cmd.stdin(std::process::Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+/// Fetches a URL using the system `curl` binary (for hosts whose TLS fingerprint rejects rustls).
+pub(crate) fn curl_bytes(
+    url: &str,
+    headers: &[(&str, &str)],
+    timeout: Duration,
+) -> Option<Vec<u8>> {
+    let mut cmd = curl_command();
+    let max_secs = timeout.as_secs().max(1).to_string();
+    cmd.args([
+        "--silent",
+        "--show-error",
+        "--location",
+        "--fail",
+        "--max-time",
+        &max_secs,
+    ]);
+    for (name, value) in headers {
+        cmd.args(["-H", &format!("{name}: {value}")]);
+    }
+    cmd.args(["--", url]);
+    let output = cmd.output().ok()?;
+    (output.status.success() && !output.stdout.is_empty()).then_some(output.stdout)
+}
+
 /// Percent-encodes a query value, leaving values that are already encoded unchanged.
 fn encode(value: &str) -> String {
     let bytes = value.as_bytes();
@@ -1202,14 +1316,14 @@ mod tests {
     fn live_servers() {
         let extractor = Extractor::default();
         let targets = [
-            Target {
-                tmdb_id: 550,
+            Target::Tmdb {
+                id: 550,
                 season: 1,
                 episode: 1,
                 series: false,
             },
-            Target {
-                tmdb_id: 1396,
+            Target::Tmdb {
+                id: 1396,
                 season: 1,
                 episode: 1,
                 series: true,
@@ -1237,7 +1351,11 @@ mod tests {
                 println!(
                     "{:<9} {:<6} {:<40} -> {} in {:.1}s",
                     server.short_label(),
-                    if target.series { "tv" } else { "movie" },
+                    if matches!(target, Target::Tmdb { series: true, .. }) {
+                        "tv"
+                    } else {
+                        "movie"
+                    },
                     summary,
                     media
                         .map(|media| media.url.chars().take(60).collect::<String>())
@@ -1250,14 +1368,14 @@ mod tests {
 
     #[test]
     fn builds_embed_urls_for_movies_and_episodes() {
-        let movie = Target {
-            tmdb_id: 550,
+        let movie = Target::Tmdb {
+            id: 550,
             series: false,
             season: 1,
             episode: 1,
         };
-        let episode = Target {
-            tmdb_id: 1399,
+        let episode = Target::Tmdb {
+            id: 1399,
             series: true,
             season: 2,
             episode: 3,

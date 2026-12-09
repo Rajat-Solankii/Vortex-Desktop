@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod anime;
 mod avatars;
 mod calendar;
 mod catalog;
@@ -177,6 +178,18 @@ impl Page {
                 Kind::Tv,
                 series(),
             ),
+            Self::Browse(Kind::Anime, genre) => {
+                let label = genre_list(Kind::Anime)
+                    .iter()
+                    .find(|(id, _)| *id == genre)
+                    .map(|(_, name)| *name);
+                (
+                    label.unwrap_or("Genre").to_owned(),
+                    "Anime in this genre.",
+                    Kind::Anime,
+                    Query::from_anime(anime::Query::discover(anime::Sort::Popularity, label, None)),
+                )
+            }
             Self::Browse(kind, genre) => (
                 genre_list(kind)
                     .iter()
@@ -194,7 +207,7 @@ impl Page {
             Self::Anime => (
                 "Anime catalog".to_owned(),
                 "Multi-season series, seasonal hits, and ad-free playback.",
-                Kind::Tv,
+                Kind::Anime,
                 anime_catalog(),
             ),
             Self::Dramas => (
@@ -510,6 +523,8 @@ struct Preferences {
     autoplay_next: bool,
     /// 0 is Auto; otherwise a 1-based index into [`Server::ALL`].
     server: usize,
+    /// 0 is Auto; otherwise a 1-based index into [`Server::ANIME_ALL`].
+    anime_server: usize,
     /// The Home switch: Movies, Series or Anime.
     home_mode: catalog::HomeMode,
     /// mpv's subtitle font size (Settings → Subtitles).
@@ -533,6 +548,7 @@ impl Default for Preferences {
             poster_size: PosterSize::Standard,
             autoplay_next: true,
             server: 0,
+            anime_server: 0,
             home_mode: catalog::HomeMode::Movies,
             subtitle_size: 46,
             subtitle_languages: "en,eng".to_owned(),
@@ -551,6 +567,12 @@ impl Preferences {
         self.server
             .checked_sub(1)
             .and_then(|index| Server::ALL.get(index).copied())
+    }
+
+    fn chosen_anime_server(&self) -> Option<Server> {
+        self.anime_server
+            .checked_sub(1)
+            .and_then(|index| Server::ANIME_ALL.get(index).copied())
     }
 
     /// The PenguPlay link to use, or `None` while PenguPlay is off or not added.
@@ -777,6 +799,15 @@ impl Vortex {
             return;
         };
         let mut query = category.query;
+        if let Some(anime) = &mut query.anime {
+            anime.sort = match self.discover_sort {
+                "newest" => anime::Sort::Newest,
+                "vote_average.desc" => anime::Sort::TopRated,
+                _ => anime::Sort::Popularity,
+            };
+            self.start_listing(query);
+            return;
+        }
         let movie = category.kind == Kind::Movie;
         match self.discover_sort {
             "newest" => {
@@ -960,9 +991,25 @@ impl Vortex {
         let token = self.token();
         if let Some(detail) = &mut self.detail {
             detail.season = Some(season);
+            if let Load::Ready(details) = &detail.metadata
+                && let Some((_, episodes)) = details
+                    .anime_episodes
+                    .iter()
+                    .find(|(season_number, _)| *season_number == season)
+            {
+                detail.episodes = Load::Ready(episodes.clone());
+                return;
+            }
             detail.episodes = Load::Loading(token);
-            self.network
-                .send(Job::Episodes(token, detail.summary.id, season));
+            let kind = detail.summary.kind();
+            let id = detail
+                .title()
+                .seasons
+                .iter()
+                .find(|s| s.season_number == season)
+                .and_then(|s| s.anilist_id)
+                .unwrap_or(detail.summary.id);
+            self.network.send(Job::Episodes(token, kind, id, season));
         }
     }
 
@@ -1014,6 +1061,12 @@ impl Vortex {
                             details.title.media_type = Some(detail.summary.kind());
                             details
                         }));
+                        if let Load::Ready(details) = &detail.metadata
+                            && details.title.is_anilist()
+                        {
+                            self.logos
+                                .insert(detail.summary.key(), details.logo.clone());
+                        }
                         let premiere = if detail.summary.upcoming() {
                             None
                         } else {
@@ -1033,6 +1086,7 @@ impl Vortex {
                             .map(|s| s.season_number);
                         if premiere.is_none()
                             && !detail.title().upcoming()
+                            && !detail.title().is_anilist()
                             && self.playback.is_none()
                         {
                             // Find the stream now so pressing Play starts at once.
@@ -1709,6 +1763,7 @@ fn genre_list(kind: Kind) -> &'static [(u32, &'static str)] {
             (10768, "War & Politics"),
             (37, "Western"),
         ],
+        Kind::Anime => anime::GENRE_LIST,
         Kind::Other => &[],
     }
 }
@@ -2014,7 +2069,11 @@ impl Vortex {
             });
             ui.add_space(gap);
         }
-        for (kind, name) in [(Kind::Movie, "Movie genres"), (Kind::Tv, "TV show genres")] {
+        for (kind, name) in [
+            (Kind::Movie, "Movie genres"),
+            (Kind::Tv, "TV show genres"),
+            (Kind::Anime, "Anime genres"),
+        ] {
             ui.add_space(28.0);
             section_heading(ui, name, 22.0);
             ui.add_space(18.0);
@@ -2191,7 +2250,7 @@ impl Vortex {
             .map_or(1, |season| season.season_number);
         let play_label = if title.upcoming() {
             "Coming soon".to_owned()
-        } else if title.kind() == Kind::Tv {
+        } else if title.is_series() {
             match &resume {
                 Some(entry) => format!("Resume S{} E{}", entry.season, entry.episode),
                 None => format!("Watch S{first_season} E1"),
@@ -2258,7 +2317,7 @@ impl Vortex {
                 }
                 // The app's section order: cast, trailers, episodes, then more like this.
                 extras = detail_extras(ui, detail, &mut self.art, &self.network);
-                if title.kind() == Kind::Tv && matches!(detail.metadata, Load::Ready(_)) {
+                if title.is_series() && matches!(detail.metadata, Load::Ready(_)) {
                     let active = self.playback.as_ref().map(|playback| playback.episode);
                     let progress = self
                         .history
@@ -2555,8 +2614,8 @@ impl Vortex {
             emath::easing::cubic_out,
         );
         // Movies download from here; episodes from their cards.
-        let download = (title.kind() == Kind::Movie && !title.upcoming())
-            .then(|| self.downloads.state(title, 1, 1));
+        let download =
+            (title.is_movie_like() && !title.upcoming()).then(|| self.downloads.state(title, 1, 1));
         let mut secondary: Vec<(&str, &str)> = vec![(
             "library",
             if saved {
@@ -2654,15 +2713,17 @@ impl Vortex {
                         "library" => actions.save = true,
                         "download" => actions.download = true,
                         _ => {
-                            let kind = if title.kind() == Kind::Tv {
-                                "tv"
+                            let url = if title.is_anilist() {
+                                format!("https://anilist.co/anime/{}", title.id)
                             } else {
-                                "movie"
+                                let kind = if title.kind() == Kind::Tv {
+                                    "tv"
+                                } else {
+                                    "movie"
+                                };
+                                format!("https://www.themoviedb.org/{kind}/{}", title.id)
                             };
-                            ui.ctx().copy_text(format!(
-                                "https://www.themoviedb.org/{kind}/{}",
-                                title.id
-                            ));
+                            ui.ctx().copy_text(url);
                         }
                     }
                 }
@@ -2764,7 +2825,7 @@ fn detail_facts(ui: &Ui, title: &Title, width: f32, compact: bool) -> std::sync:
     if !title.year().is_empty() {
         fact(&mut job, title.year(), TEXT);
     }
-    if title.kind() == Kind::Movie {
+    if title.is_movie_like() {
         if let Some(runtime) = title.runtime.filter(|minutes| *minutes > 0) {
             fact(&mut job, &runtime_label(runtime), TEXT);
         }
@@ -3667,8 +3728,15 @@ impl Vortex {
         let Some(playback) = &mut self.playback else {
             return;
         };
+        if playback.target.is_anime() {
+            return;
+        }
         playback.pengu = Some(Load::Loading(token));
-        let (target, sender, ctx) = (playback.target, self.pengu_sender.clone(), ctx.clone());
+        let (target, sender, ctx) = (
+            playback.target.clone(),
+            self.pengu_sender.clone(),
+            ctx.clone(),
+        );
         thread::spawn(move || {
             let _ = sender.send((token, pengu::streams(&manifest, target)));
             ctx.request_repaint();
@@ -3678,9 +3746,14 @@ impl Vortex {
     /// Looks for an ad-free stream for the current playback on a worker thread.
     fn find_stream(&mut self, ctx: &Context) {
         let token = self.token();
-        let chosen = self.preferences.chosen_server();
         let Some(playback) = &mut self.playback else {
             return;
+        };
+        let is_anime = playback.target.is_anime();
+        let chosen = if is_anime {
+            self.preferences.chosen_anime_server()
+        } else {
+            self.preferences.chosen_server()
         };
         playback.error = None;
         // The old video stops at once instead of playing on while the next one loads.
@@ -3693,21 +3766,23 @@ impl Vortex {
             self.resolved_sender.clone(),
             ctx.clone(),
         );
-        let (target, failed) = (playback.target, playback.failed.clone());
+        let (target, failed) = (playback.target.clone(), playback.failed.clone());
         // Like the app: when no Vortex server has a stream, PenguPlay (if added) is tried next.
         let pengu = self
             .preferences
             .pengu_manifest()
-            .filter(|_| chosen.is_none() && !failed.contains(&Server::Pengu));
+            .filter(|_| !is_anime && chosen.is_none() && !failed.contains(&Server::Pengu));
         thread::spawn(move || {
-            let result = extractor.resolve(target, chosen, &failed).or_else(|error| {
-                let Some(manifest) = pengu else {
-                    return Err(error);
-                };
-                pengu::streams(&manifest, target)
-                    .map(|streams| streams[0].media.clone())
-                    .map_err(|_| error)
-            });
+            let result = extractor
+                .resolve(target.clone(), chosen, &failed)
+                .or_else(|error| {
+                    let Some(manifest) = pengu else {
+                        return Err(error);
+                    };
+                    pengu::streams(&manifest, target)
+                        .map(|streams| streams[0].media.clone())
+                        .map_err(|_| error)
+                });
             let _ = sender.send((token, result));
             ctx.request_repaint();
         });
@@ -3742,7 +3817,7 @@ impl Vortex {
     /// The episode after the one playing: the next in its season, else the next season's first.
     fn next_episode(&self) -> Option<(u32, u32)> {
         let playback = self.playback.as_ref()?;
-        if playback.title.kind() != Kind::Tv {
+        if !playback.title.is_series() {
             return None;
         }
         let (season, episode) = playback.episode;
@@ -3830,9 +3905,28 @@ impl Vortex {
 }
 
 fn playback_target(title: &Title, season: u32, episode: u32) -> Target {
+    if title.is_anilist() {
+        let anilist_id = if title.is_series() {
+            title
+                .seasons
+                .iter()
+                .find(|s| s.season_number == season)
+                .and_then(|s| s.anilist_id)
+                .unwrap_or(title.id)
+        } else {
+            title.id
+        };
+        return Target::Anime {
+            anilist_id,
+            episode: if title.is_series() { episode.max(1) } else { 1 },
+            english_title: title.english_title.clone(),
+            romaji_title: title.romaji_title.clone(),
+            preferred_title: title.name().to_owned(),
+        };
+    }
     let series = title.kind() == Kind::Tv;
-    Target {
-        tmdb_id: title.id,
+    Target::Tmdb {
+        id: title.id,
         series,
         season: if series { season } else { 1 },
         episode: if series { episode } else { 1 },

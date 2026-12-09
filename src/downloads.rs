@@ -77,7 +77,7 @@ pub struct Item {
 
 impl Item {
     pub fn is_series(&self) -> bool {
-        self.title.kind() == Kind::Tv
+        self.title.is_series()
     }
 
     pub fn fraction(&self) -> f32 {
@@ -98,7 +98,7 @@ impl Item {
 
 /// "movie-550-1-1", one per movie or episode.
 pub fn item_id(title: &Title, season: u32, episode: u32) -> String {
-    let (season, episode) = if title.kind() == Kind::Tv {
+    let (season, episode) = if title.is_series() {
         (season, episode)
     } else {
         (1, 1)
@@ -138,7 +138,7 @@ fn folder_name(title: &Title, season: u32, episode: u32, id: &str) -> String {
     name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     name.truncate(60);
     let name = name.trim_end_matches(['.', ' ']).to_owned();
-    if title.kind() == Kind::Tv {
+    if title.is_series() {
         format!("{name} S{season:02}E{episode:02} [{id}]")
     } else {
         format!("{name} [{id}]")
@@ -266,7 +266,7 @@ impl Manager {
         if self.items.iter().any(|item| item.id == id) {
             return;
         }
-        let (season, episode) = if title.kind() == Kind::Tv {
+        let (season, episode) = if title.is_series() {
             (season, episode)
         } else {
             (1, 1)
@@ -914,6 +914,35 @@ impl Fetcher {
                 },
                 Ok(response) => {
                     let status = response.status();
+                    if status.as_u16() == 403 {
+                        let mut headers: Vec<(&str, &str)> = self
+                            .headers
+                            .iter()
+                            .filter(|(name, _)| {
+                                !matches!(
+                                    name.to_ascii_lowercase().as_str(),
+                                    "range" | "host" | "content-length"
+                                )
+                            })
+                            .map(|(n, v)| (n.as_str(), v.as_str()))
+                            .collect();
+                        if !headers
+                            .iter()
+                            .any(|(n, _)| n.eq_ignore_ascii_case("user-agent"))
+                        {
+                            headers.push(("User-Agent", extractor::BROWSER_USER_AGENT));
+                        }
+                        let range_header;
+                        if let Some((length, offset)) = range {
+                            range_header = format!("bytes={offset}-{}", offset + length.max(1) - 1);
+                            headers.push(("Range", &range_header));
+                        }
+                        if let Some(bytes) =
+                            extractor::curl_bytes(url.as_str(), &headers, Duration::from_secs(60))
+                        {
+                            return Ok(bytes);
+                        }
+                    }
                     last = link_error(status);
                     if status.is_client_error() && status.as_u16() != 429 {
                         break;
@@ -1429,6 +1458,7 @@ impl Vortex {
                     match parts.first() {
                         Some(&"tv") => Some(Kind::Tv),
                         Some(&"movie") => Some(Kind::Movie),
+                        Some(&"anime") => Some(Kind::Anime),
                         _ => None,
                     },
                     parts.get(1).and_then(|id| id.parse().ok()),

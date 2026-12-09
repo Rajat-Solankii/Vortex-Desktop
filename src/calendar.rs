@@ -13,8 +13,6 @@ use time::{Date, Duration as Days, OffsetDateTime, UtcOffset};
 #[derive(Clone, Debug)]
 pub enum Opens {
     Title(Box<Title>),
-    /// An AniList show, looked up on TMDB by name when clicked.
-    Anime(String),
 }
 
 /// One thing on the calendar: an episode airing, or a movie coming out.
@@ -33,7 +31,6 @@ pub struct Entry {
 
 enum Message {
     Entries(String, Result<Vec<Entry>, String>),
-    Open(Result<Box<Title>, String>),
 }
 
 /// The calendar's place and loaded days.
@@ -42,7 +39,6 @@ pub struct State {
     full_month: bool,
     my_list: bool,
     loads: HashMap<String, Load<Vec<Entry>>>,
-    opening: bool,
     sender: mpsc::Sender<Message>,
     receiver: mpsc::Receiver<Message>,
 }
@@ -55,7 +51,6 @@ impl Default for State {
             full_month: false,
             my_list: false,
             loads: HashMap::new(),
-            opening: false,
             sender,
             receiver,
         }
@@ -200,6 +195,12 @@ fn title_entries(title: &Title, start: Date, end: Date) -> Vec<Entry> {
         minutes: 0,
         opens: Opens::Title(Box::new(title.clone())),
     };
+    if title.is_anilist() {
+        return crate::anime::fetch_library_calendar_entries(title, start, end)
+            .into_iter()
+            .map(|(date, season, episode)| entry(date, season, episode))
+            .collect();
+    }
     if title.kind() == Kind::Movie {
         let date = catalog::fetch_title(Kind::Movie, title.id)
             .ok()
@@ -255,8 +256,10 @@ fn anime_entries(start: Date, end: Date) -> Result<Vec<Entry>, String> {
         .map_err(|error| error.to_string())?;
     const QUERY: &str = "query ($page: Int, $start: Int, $end: Int) { Page(page: $page, perPage: 50) { \
         pageInfo { hasNextPage } airingSchedules(airingAt_greater: $start, airingAt_lesser: $end, \
-        sort: TIME) { airingAt episode media { id isAdult title { english userPreferred romaji } \
-        coverImage { large } } } } }";
+        sort: TIME) { airingAt episode media { id isAdult format status episodes duration seasonYear \
+        startDate { year month day } averageScore genres bannerImage \
+        title { english userPreferred romaji native } \
+        coverImage { large extraLarge } } } } }";
     let mut entries = Vec::new();
     for page in 1..=8 {
         let body = serde_json::json!({
@@ -283,11 +286,7 @@ fn anime_entries(start: Date, end: Date) -> Result<Vec<Entry>, String> {
             let Some(airing) = schedule["airingAt"].as_i64() else {
                 continue;
             };
-            let names = &media["title"];
-            let Some(name) = ["english", "userPreferred", "romaji"]
-                .iter()
-                .find_map(|key| names[key].as_str().filter(|name| !name.is_empty()))
-            else {
+            let Some(anime_title) = crate::anime::anilist_to_title(media) else {
                 continue;
             };
             let local = airing + offset;
@@ -298,13 +297,13 @@ fn anime_entries(start: Date, end: Date) -> Result<Vec<Entry>, String> {
             let minutes = (local.rem_euclid(86_400) / 60) as u32;
             entries.push(Entry {
                 date,
-                title: name.to_owned(),
-                poster: media["coverImage"]["large"].as_str().map(str::to_owned),
+                title: anime_title.name().to_owned(),
+                poster: anime_title.poster(),
                 season: None,
                 episode: schedule["episode"].as_u64().map(|episode| episode as u32),
                 time: Some(clock(minutes)),
                 minutes,
-                opens: Opens::Anime(name.to_owned()),
+                opens: Opens::Title(Box::new(anime_title)),
             });
         }
         if page_data["pageInfo"]["hasNextPage"].as_bool() != Some(true) {
@@ -314,23 +313,8 @@ fn anime_entries(start: Date, end: Date) -> Result<Vec<Entry>, String> {
     Ok(entries)
 }
 
-/// The best TMDB match for an AniList show: anime first, then any series.
-fn find_anime(name: &str) -> Result<Title, String> {
-    let results = catalog::fetch_titles(
-        Query::new("search/multi")
-            .with("query", name)
-            .with("include_adult", false),
-    )?;
-    results
-        .iter()
-        .find(|title| title.is_anime())
-        .or_else(|| results.iter().find(|title| title.kind() != Kind::Other))
-        .cloned()
-        .ok_or_else(|| format!("Couldn't find {name} on Vortex."))
-}
-
 impl Vortex {
-    /// Takes in finished calendar loads, and opens a looked-up anime.
+    /// Takes in finished calendar loads.
     pub(crate) fn receive_calendar(&mut self) {
         while let Ok(message) = self.calendar.receiver.try_recv() {
             match message {
@@ -342,14 +326,6 @@ impl Vortex {
                             Err(error) => Load::Failed(error),
                         },
                     );
-                }
-                Message::Open(result) => {
-                    self.calendar.opening = false;
-                    if let Ok(title) = result
-                        && self.page == Page::Calendar
-                    {
-                        self.open_title(*title);
-                    }
                 }
             }
         }
@@ -605,9 +581,6 @@ impl Vortex {
                         ui.add_space(10.0);
                     }
                 }
-                if self.calendar.opening {
-                    loading(ui, "Finding it on Vortex…");
-                }
             });
         });
 
@@ -628,17 +601,8 @@ impl Vortex {
         if my_list != self.calendar.my_list {
             self.calendar.my_list = my_list;
         }
-        match open {
-            Some(Opens::Title(title)) => self.open_title(*title),
-            Some(Opens::Anime(name)) if !self.calendar.opening => {
-                self.calendar.opening = true;
-                let (sender, ctx) = (self.calendar.sender.clone(), ui.ctx().clone());
-                thread::spawn(move || {
-                    let _ = sender.send(Message::Open(find_anime(&name).map(Box::new)));
-                    ctx.request_repaint();
-                });
-            }
-            _ => {}
+        if let Some(Opens::Title(title)) = open {
+            self.open_title(*title);
         }
     }
 }

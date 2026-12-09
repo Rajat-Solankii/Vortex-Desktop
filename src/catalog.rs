@@ -12,6 +12,7 @@ use std::{
 pub enum Kind {
     Movie,
     Tv,
+    Anime,
     #[serde(other)]
     Other,
 }
@@ -21,6 +22,7 @@ impl Kind {
         match self {
             Self::Movie => "movie",
             Self::Tv => "tv",
+            Self::Anime => "anime",
             Self::Other => "",
         }
     }
@@ -50,13 +52,38 @@ pub struct Title {
     pub genre_ids: Vec<u32>,
     #[serde(default)]
     pub original_language: Option<String>,
+    #[serde(default)]
+    pub anilist_movie: bool,
+    #[serde(default)]
+    pub english_title: Option<String>,
+    #[serde(default)]
+    pub romaji_title: Option<String>,
 }
 
 impl Title {
     /// Japanese animation, which the app files under Anime.
     pub fn is_anime(&self) -> bool {
+        if self.kind() == Kind::Anime {
+            return true;
+        }
         let animated = self.genre_ids.contains(&16) || self.genres.iter().any(|g| g.id == Some(16));
         animated && self.original_language.as_deref() == Some("ja")
+    }
+
+    pub fn is_anilist(&self) -> bool {
+        self.kind() == Kind::Anime
+    }
+
+    pub fn is_series(&self) -> bool {
+        match self.kind() {
+            Kind::Tv => true,
+            Kind::Anime => !self.anilist_movie,
+            Kind::Movie | Kind::Other => false,
+        }
+    }
+
+    pub fn is_movie_like(&self) -> bool {
+        !self.is_series()
     }
 
     /// Genre ids from either form TMDB sends them in.
@@ -79,6 +106,7 @@ impl Title {
         self.premiere_date()
             .and_then(parse_date)
             .is_some_and(|date| date > time::OffsetDateTime::now_utc().date())
+            || matches!(self.status.as_deref(), Some("NOT_YET_RELEASED"))
             || self.kind() == Kind::Movie
                 && matches!(
                     self.status.as_deref(),
@@ -136,8 +164,14 @@ fn parse_date(date: &str) -> Option<time::Date> {
 }
 
 fn image_url(path: Option<&str>, size: &str) -> Option<String> {
-    path.filter(|path| path.starts_with('/'))
-        .map(|path| format!("https://image.tmdb.org/t/p/{size}{path}"))
+    let path = path?;
+    if path.starts_with("https://") || path.starts_with("http://") {
+        Some(path.to_owned())
+    } else if path.starts_with('/') {
+        Some(format!("https://image.tmdb.org/t/p/{size}{path}"))
+    } else {
+        None
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -145,6 +179,8 @@ pub struct Season {
     pub season_number: u32,
     pub name: String,
     pub episode_count: u32,
+    #[serde(default)]
+    pub anilist_id: Option<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -162,6 +198,10 @@ pub struct DetailInfo {
     /// A series' creators, shown like a film's director.
     #[serde(default)]
     pub created_by: Vec<Person>,
+    #[serde(skip)]
+    pub logo: Option<String>,
+    #[serde(skip)]
+    pub anime_episodes: Vec<(u32, Vec<Episode>)>,
 }
 
 #[derive(Deserialize)]
@@ -187,7 +227,12 @@ impl DetailInfo {
                 .take(3)
                 .collect(),
         ) {
-            return Some(("Creator", names));
+            let label = if self.title.is_anilist() {
+                "Studio"
+            } else {
+                "Creator"
+            };
+            return Some((label, names));
         }
         let crew = &self.credits.as_ref()?.crew;
         for (job, label) in [
@@ -220,7 +265,7 @@ pub struct Credits {
 pub struct CastMember {
     pub name: String,
     pub character: Option<String>,
-    profile_path: Option<String>,
+    pub profile_path: Option<String>,
 }
 
 impl CastMember {
@@ -246,6 +291,16 @@ pub struct Trailer {
 }
 
 impl Trailer {
+    pub fn youtube(key: String, name: String) -> Self {
+        Self {
+            key,
+            name,
+            site: "YouTube".to_owned(),
+            kind: "Trailer".to_owned(),
+            official: true,
+        }
+    }
+
     fn supported(&self) -> bool {
         self.site == "YouTube"
             && matches!(self.kind.as_str(), "Trailer" | "Teaser" | "Clip")
@@ -265,7 +320,7 @@ impl Trailer {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Episode {
     pub episode_number: u32,
     pub name: String,
@@ -373,6 +428,7 @@ struct Catalog {
 pub struct Query {
     pub path: String,
     pub params: Vec<(String, String)>,
+    pub anime: Option<crate::anime::Query>,
 }
 
 impl Query {
@@ -380,10 +436,26 @@ impl Query {
         Self {
             path: path.into(),
             params: Vec::new(),
+            anime: None,
+        }
+    }
+
+    pub fn from_anime(anime: crate::anime::Query) -> Self {
+        Self {
+            path: String::new(),
+            params: Vec::new(),
+            anime: Some(anime),
         }
     }
 
     pub fn with(mut self, key: &str, value: impl ToString) -> Self {
+        if key == "page"
+            && let Some(anime) = &mut self.anime
+            && let Ok(page) = value.to_string().parse::<u32>()
+        {
+            anime.page = page.max(1);
+            return self;
+        }
         self.params.push((key.to_owned(), value.to_string()));
         self
     }
@@ -455,34 +527,27 @@ pub struct HomeRow {
     pub query: Option<Query>,
 }
 
-/// The anime season a date falls in, with its first and last day, e.g. ("Fall", 2026, …).
-fn anime_season(date: time::Date) -> (&'static str, i32, time::Date, time::Date) {
+/// The anime season a date falls in, with its uppercase AniList name and end date.
+fn anime_season(date: time::Date) -> (&'static str, &'static str, i32, time::Date) {
     use time::Month::*;
-    let (name, first, last) = match date.month() {
-        January | February | March => ("Winter", January, March),
-        April | May | June => ("Spring", April, June),
-        July | August | September => ("Summer", July, September),
-        October | November | December => ("Fall", October, December),
+    let (name, upper, last) = match date.month() {
+        January | February | March => ("Winter", "WINTER", March),
+        April | May | June => ("Spring", "SPRING", June),
+        July | August | September => ("Summer", "SUMMER", September),
+        October | November | December => ("Fall", "FALL", December),
     };
     let year = date.year();
-    let start = time::Date::from_calendar_date(year, first, 1).expect("valid date");
     let end = time::Date::from_calendar_date(year, last, last.length(year)).expect("valid date");
-    (name, year, start, end)
+    (name, upper, year, end)
 }
 
 /// The app's Home rows for every mode, in its order.
 pub fn home_rows() -> Vec<HomeRow> {
     let today = time::OffsetDateTime::now_utc().date();
     let year = today.year();
-    let (season, season_year, season_start, season_end) = anime_season(today);
+    let (season, season_upper, season_year, season_end) = anime_season(today);
     let next_start = season_end.next_day().expect("valid date");
-    let (next, next_year, _, next_end) = anime_season(next_start);
-    let week_ago = today - time::Duration::days(7);
-    let anime = |kind: &str| {
-        safe(format!("discover/{kind}"))
-            .with("with_genres", 16)
-            .with("with_original_language", "ja")
-    };
+    let (next, next_upper, next_year, _) = anime_season(next_start);
     let row = |mode, label: &str, style, query: Option<Query>| HomeRow {
         mode,
         label: label.to_owned(),
@@ -597,66 +662,49 @@ pub fn home_rows() -> Vec<HomeRow> {
             Anime,
             &format!("This Season · {season} {season_year}"),
             Featured,
-            Some(
-                anime("tv")
-                    .with("first_air_date.gte", season_start)
-                    .with("first_air_date.lte", season_end)
-                    .with("sort_by", "popularity.desc"),
-            ),
+            Some(Query::from_anime(crate::anime::Query::season(
+                season_upper,
+                season_year as u32,
+            ))),
         ),
         row(
             Anime,
             "New Episodes",
             Grid(2),
-            Some(
-                anime("tv")
-                    .with("air_date.gte", week_ago)
-                    .with("air_date.lte", today)
-                    .with("sort_by", "popularity.desc"),
-            ),
+            Some(Query::from_anime(crate::anime::Query::airing())),
         ),
         row(
             Anime,
             "Anime",
             Top10,
-            Some(anime("tv").with("sort_by", "popularity.desc")),
+            Some(Query::from_anime(crate::anime::Query::trending())),
         ),
         row(
             Anime,
             "Popular Anime",
             Mosaic,
-            Some(
-                anime("tv")
-                    .with("sort_by", "vote_count.desc")
-                    .with("vote_average.gte", 7),
-            ),
+            Some(Query::from_anime(crate::anime::Query::popular())),
         ),
         row(
             Anime,
             &format!("Coming Next · {next} {next_year}"),
             Shelf,
-            Some(
-                anime("tv")
-                    .with("first_air_date.gte", next_start)
-                    .with("first_air_date.lte", next_end)
-                    .with("sort_by", "popularity.desc"),
-            ),
+            Some(Query::from_anime(crate::anime::Query::season(
+                next_upper,
+                next_year as u32,
+            ))),
         ),
         row(
             Anime,
             "Top Rated Anime",
             Shelf,
-            Some(
-                anime("tv")
-                    .with("sort_by", "vote_average.desc")
-                    .with("vote_count.gte", 300),
-            ),
+            Some(Query::from_anime(crate::anime::Query::top_rated())),
         ),
         row(
             Anime,
             "Anime Movies",
             Grid(1),
-            Some(anime("movie").with("sort_by", "popularity.desc")),
+            Some(Query::from_anime(crate::anime::Query::movies())),
         ),
     ]
 }
@@ -664,6 +712,9 @@ pub fn home_rows() -> Vec<HomeRow> {
 /// "For You": titles like the one most recently watched or saved, else well-rated picks.
 pub fn for_you_query(mode: HomeMode, seed: Option<(Kind, u32)>) -> Query {
     if let Some((kind, id)) = seed {
+        if kind == Kind::Anime {
+            return Query::from_anime(crate::anime::Query::popular());
+        }
         return safe(format!("{}/{id}/recommendations", kind.path()));
     }
     match mode {
@@ -675,21 +726,18 @@ pub fn for_you_query(mode: HomeMode, seed: Option<(Kind, u32)>) -> Query {
             .with("sort_by", "popularity.desc")
             .with("vote_average.gte", 7.5)
             .with("vote_count.gte", 500),
-        HomeMode::Anime => safe("discover/tv")
-            .with("with_genres", 16)
-            .with("with_original_language", "ja")
-            .with("sort_by", "vote_count.desc"),
+        HomeMode::Anime => Query::from_anime(crate::anime::Query::popular()),
     }
 }
 
 pub fn anime_catalog() -> Query {
-    safe("discover/tv").with("with_keywords", 210024)
+    Query::from_anime(crate::anime::Query::popular())
 }
 
 pub enum Job {
     Catalog(u64, Query),
     Details(u64, Kind, u32),
-    Episodes(u64, u32, u32),
+    Episodes(u64, Kind, u32, u32),
     Providers(u64),
     Related(u64, Kind, u32),
     /// The title's transparent logo, as the website's hero shows it.
@@ -825,6 +873,9 @@ pub fn fetch_titles(query: Query) -> Result<Vec<Title>, String> {
 
 /// A title's details (dates, seasons), fetched on the calling thread.
 pub fn fetch_title(kind: Kind, id: u32) -> Result<Title, String> {
+    if kind == Kind::Anime {
+        return crate::anime::fetch_title_summary(id);
+    }
     request(shared_client(), Query::new(format!("{}/{id}", kind.path())))
 }
 
@@ -903,23 +954,80 @@ pub fn imdb_id(kind: Kind, id: u32) -> Result<String, String> {
     .ok_or_else(|| "This title has no IMDb id.".to_owned())
 }
 
+fn run_catalog_job(
+    client: &Result<Client, String>,
+    query: Query,
+) -> Result<(Vec<Title>, u32), String> {
+    if let Some(anime) = &query.anime {
+        return crate::anime::fetch_catalog(anime);
+    }
+    if query.path == "search/multi" {
+        let search_text = query
+            .params
+            .iter()
+            .find(|(k, _)| k == "query")
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("")
+            .to_owned();
+        let page = query
+            .params
+            .iter()
+            .find(|(k, _)| k == "page")
+            .and_then(|(_, v)| v.parse::<u32>().ok())
+            .unwrap_or(1);
+        let (tmdb_res, anime_res) = thread::scope(|scope| {
+            let tmdb = scope.spawn(|| {
+                request::<Catalog>(client, query).map(|catalog| {
+                    let titles: Vec<Title> = catalog
+                        .results
+                        .into_iter()
+                        .filter(|title| title.kind() != Kind::Other && !title.is_anime())
+                        .collect();
+                    (titles, catalog.total_pages.min(500))
+                })
+            });
+            let anime = scope.spawn(|| crate::anime::search(&search_text, page));
+            (
+                tmdb.join()
+                    .unwrap_or_else(|_| Err("TMDB search panicked.".to_owned())),
+                anime
+                    .join()
+                    .unwrap_or_else(|_| Err("AniList search panicked.".to_owned())),
+            )
+        });
+        return match (tmdb_res, anime_res) {
+            (Ok((mut titles, tmdb_pages)), Ok((anime_titles, anime_pages))) => {
+                titles.extend(anime_titles);
+                Ok((titles, tmdb_pages.max(anime_pages)))
+            }
+            (Ok(tmdb), Err(_)) => Ok(tmdb),
+            (Err(_), Ok(anime)) => Ok(anime),
+            (Err(err), Err(_)) => Err(err),
+        };
+    }
+    request::<Catalog>(client, query).map(|catalog| {
+        let titles = catalog
+            .results
+            .into_iter()
+            .filter(|title| title.kind() != Kind::Other)
+            .collect();
+        (titles, catalog.total_pages.min(500))
+    })
+}
+
 fn execute(client: &Result<Client, String>, job: Job) -> Reply {
     match job {
-        Job::Catalog(token, query) => Reply::Catalog(
-            token,
-            request::<Catalog>(client, query).map(|catalog| {
-                let titles = catalog
-                    .results
-                    .into_iter()
-                    .filter(|title| title.kind() != Kind::Other)
-                    .collect();
-                (titles, catalog.total_pages.min(500))
-            }),
-        ),
+        Job::Catalog(token, query) => Reply::Catalog(token, run_catalog_job(client, query)),
+        Job::Details(token, Kind::Anime, id) => {
+            Reply::Details(token, crate::anime::fetch_detail(id).map(Box::new))
+        }
         Job::Details(token, kind, id) => {
             Reply::Details(token, detail_info(client, kind, id).map(Box::new))
         }
-        Job::Episodes(token, id, season) => Reply::Episodes(
+        Job::Episodes(token, Kind::Anime, id, season) => {
+            Reply::Episodes(token, crate::anime::fetch_episodes_for_anilist(id, season))
+        }
+        Job::Episodes(token, _, id, season) => Reply::Episodes(
             token,
             request::<SeasonDetails>(client, Query::new(format!("tv/{id}/season/{season}")))
                 .map(|data| data.episodes),
@@ -932,9 +1040,13 @@ fn execute(client: &Result<Client, String>, job: Job) -> Reply {
             )
             .map(|data| normalize_providers(data.results)),
         ),
+        Job::Related(token, Kind::Anime, title_id) => {
+            Reply::Related(token, crate::anime::fetch_related(title_id))
+        }
         Job::Related(token, kind, title_id) => {
             Reply::Related(token, related_titles(client, kind, title_id))
         }
+        Job::Logo(Kind::Anime, id) => Reply::Logo(Kind::Anime, id, crate::anime::fetch_logo(id)),
         Job::Logo(kind, id) => Reply::Logo(kind, id, title_logo(client, kind, id)),
     }
 }

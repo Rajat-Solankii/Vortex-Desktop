@@ -239,6 +239,37 @@ impl Vortex {
         };
         self.debug_profile();
         let wanted = name.to_lowercase();
+        if let Some(id_str) = wanted.strip_prefix("anime:")
+            && let Ok(anilist_id) = id_str.parse::<u32>()
+        {
+            // SAFETY: only read on the UI thread, before anything else reads it.
+            unsafe { std::env::remove_var("VORTEX_DEBUG_DETAILS") };
+            let title = crate::anime::fetch_title_summary(anilist_id).unwrap_or(Title {
+                id: anilist_id,
+                media_type: Some(Kind::Anime),
+                title: None,
+                name: Some(format!("Anime #{anilist_id}")),
+                overview: None,
+                release_date: None,
+                first_air_date: None,
+                poster_path: None,
+                backdrop_path: None,
+                vote_average: None,
+                runtime: None,
+                number_of_seasons: Some(1),
+                status: None,
+                seasons: Vec::new(),
+                genres: Vec::new(),
+                genre_ids: Vec::new(),
+                original_language: Some("ja".to_owned()),
+                anilist_movie: false,
+                english_title: None,
+                romaji_title: None,
+            });
+            self.preferences.home_mode = catalog::HomeMode::Anime;
+            self.open_title(title);
+            return;
+        }
         let found = self.home.iter().find_map(|rail| match &rail.items {
             Load::Ready(items) => items
                 .0
@@ -270,6 +301,47 @@ impl Vortex {
         }
         // SAFETY: only read once, on the UI thread, before anything else reads it.
         unsafe { std::env::remove_var("VORTEX_DEBUG_PLAY") };
+        if let Some(spec) = url.strip_prefix("anime:") {
+            let parts: Vec<_> = spec.split(':').collect();
+            if let Some(id) = parts.first().and_then(|s| s.parse::<u32>().ok()) {
+                let episode = parts
+                    .get(1)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .filter(|&e| e > 0)
+                    .unwrap_or(1);
+                let server = parts
+                    .get(2)
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .filter(|&n| n <= Server::ANIME_ALL.len())
+                    .unwrap_or(0);
+                let title = crate::anime::fetch_title_summary(id).unwrap_or(Title {
+                    id,
+                    media_type: Some(Kind::Anime),
+                    title: None,
+                    name: Some(format!("Anime #{id}")),
+                    overview: None,
+                    release_date: None,
+                    first_air_date: None,
+                    poster_path: None,
+                    backdrop_path: None,
+                    vote_average: None,
+                    runtime: None,
+                    number_of_seasons: Some(1),
+                    status: None,
+                    seasons: Vec::new(),
+                    genres: Vec::new(),
+                    genre_ids: Vec::new(),
+                    original_language: Some("ja".to_owned()),
+                    anilist_movie: false,
+                    english_title: None,
+                    romaji_title: None,
+                });
+                self.preferences.home_mode = catalog::HomeMode::Anime;
+                self.preferences.anime_server = server;
+                self.start_playback(&title, 1, episode, ctx);
+                return;
+            }
+        }
         if let Some(spec) = url.strip_prefix("server2:") {
             let parts: Vec<_> = spec.split(':').collect();
             let parsed = match parts.as_slice() {
@@ -302,6 +374,9 @@ impl Vortex {
                     genres: Vec::new(),
                     genre_ids: Vec::new(),
                     original_language: None,
+                    anilist_movie: false,
+                    english_title: None,
+                    romaji_title: None,
                 };
                 self.preferences.server = Server::ALL
                     .iter()
@@ -474,7 +549,7 @@ impl Vortex {
                 let has_episodes = self
                     .playback
                     .as_ref()
-                    .is_some_and(|playback| playback.title.kind() == Kind::Tv);
+                    .is_some_and(|playback| playback.title.is_series());
                 let release = match server {
                     Some(server) if subtitle.is_empty() => server.label().to_owned(),
                     Some(server) if has_episodes => server.label().to_owned(),
@@ -521,7 +596,7 @@ impl Vortex {
             return (String::new(), String::new());
         };
         let title = playback.title.name().to_owned();
-        if playback.title.kind() != Kind::Tv {
+        if !playback.title.is_series() {
             return (title, playback.title.year().to_owned());
         }
         let (season, episode) = playback.episode;
@@ -551,7 +626,13 @@ impl Vortex {
         };
         mpv.poll();
         let state = mpv.state.clone();
-        let auto = self.preferences.chosen_server().is_none();
+        let auto = self.playback.as_ref().is_some_and(|playback| {
+            if playback.target.is_anime() {
+                self.preferences.chosen_anime_server().is_none()
+            } else {
+                self.preferences.chosen_server().is_none()
+            }
+        });
         let autoplay_next = self.preferences.autoplay_next;
         let Some(playback) = &mut self.playback else {
             return;
@@ -575,7 +656,12 @@ impl Vortex {
                 self.open_direct(alternate, ctx);
             } else {
                 self.extractor.invalidate(&media);
-                if auto && playback.failed.len() < Server::ALL.len() {
+                let server_count = if playback.target.is_anime() {
+                    Server::ANIME_ALL.len()
+                } else {
+                    Server::ALL.len()
+                };
+                if auto && playback.failed.len() < server_count {
                     playback.failed.push(media.server);
                     self.find_stream(ctx);
                 } else {
@@ -733,7 +819,15 @@ impl Vortex {
             return;
         }
         if let Some(server) = actions.server {
-            self.preferences.server = server;
+            let is_anime = self
+                .playback
+                .as_ref()
+                .is_some_and(|playback| playback.target.is_anime());
+            if is_anime {
+                self.preferences.anime_server = server;
+            } else {
+                self.preferences.server = server;
+            }
             self.player_panel = Panel::None;
             if let Some(playback) = &mut self.playback {
                 playback.failed.clear();
@@ -748,6 +842,10 @@ impl Vortex {
         }
         if actions.retry || actions.other_server {
             let other = actions.other_server;
+            let is_anime = self
+                .playback
+                .as_ref()
+                .is_some_and(|playback| playback.target.is_anime());
             if let Some(playback) = &mut self.playback {
                 if other && let Source::Playing(media) = &playback.source {
                     playback.failed.push(media.server);
@@ -756,7 +854,11 @@ impl Vortex {
                 }
             }
             if other {
-                self.preferences.server = 0;
+                if is_anime {
+                    self.preferences.anime_server = 0;
+                } else {
+                    self.preferences.server = 0;
+                }
             }
             self.find_stream(ctx);
             return;
@@ -1001,11 +1103,19 @@ impl Vortex {
                         }
                     }
                     Panel::Sources => {
-                        let chosen = self.preferences.server;
+                        let is_anime = self
+                            .playback
+                            .as_ref()
+                            .is_some_and(|playback| playback.target.is_anime());
+                        let (chosen, list): (usize, &[Server]) = if is_anime {
+                            (self.preferences.anime_server, &Server::ANIME_ALL)
+                        } else {
+                            (self.preferences.server, &Server::ALL)
+                        };
                         if option_row(ui, "Auto", Some("The fastest working server"), chosen == 0) {
                             actions.server = Some(0);
                         }
-                        for (index, item) in Server::ALL.iter().enumerate() {
+                        for (index, item) in list.iter().enumerate() {
                             let playing = server == Some(*item);
                             let detail = playing.then_some("Playing now");
                             if option_row(ui, item.label(), detail, chosen == index + 1) {

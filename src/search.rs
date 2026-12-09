@@ -37,9 +37,19 @@ pub struct Discover {
 }
 
 /// The TMDB query behind Discover, as the app's: family-safe, a vote floor per sort, and
-/// Japanese animation only in Anime.
+/// Japanese animation uses AniList only; Movies and Series use TMDB.
 fn discover_query(mode: HomeMode, discover: Discover) -> Query {
-    let series = mode != HomeMode::Movies;
+    if mode == HomeMode::Anime {
+        let sort = match discover.sort {
+            DiscoverSort::Popularity => crate::anime::Sort::Popularity,
+            DiscoverSort::TopRated => crate::anime::Sort::TopRated,
+            DiscoverSort::Newest => crate::anime::Sort::Newest,
+        };
+        let genre = discover.genre.and_then(crate::anime::genre_name);
+        let year = discover.year.and_then(|year| u32::try_from(year).ok());
+        return Query::from_anime(crate::anime::Query::discover(sort, genre, year));
+    }
+    let series = mode == HomeMode::Series;
     let mut query = safe(if series {
         "discover/tv"
     } else {
@@ -65,15 +75,7 @@ fn discover_query(mode: HomeMode, discover: Discover) -> Query {
                 time::OffsetDateTime::now_utc().date(),
             ),
     };
-    if mode == HomeMode::Anime {
-        let genres = match discover.genre {
-            Some(genre) => format!("16,{genre}"),
-            None => "16".to_owned(),
-        };
-        query = query
-            .with("with_genres", genres)
-            .with("with_original_language", "ja");
-    } else if let Some(genre) = discover.genre {
+    if let Some(genre) = discover.genre {
         query = query.with("with_genres", genre);
     }
     if let Some(year) = discover.year {
@@ -420,11 +422,34 @@ impl Vortex {
             (HomeMode::Series, "TV Shows"),
             (HomeMode::Anime, "Anime"),
         ];
+        let preferred_mode = self.preferences.home_mode;
+        let query_lower = query.trim().to_ascii_lowercase();
         rows.sort_by_key(|(mode, _)| {
-            entries
+            let best_rank = entries
                 .iter()
-                .position(|title| HomeMode::of(title) == *mode)
-                .unwrap_or(usize::MAX)
+                .filter(|title| HomeMode::of(title) == *mode)
+                .map(|title| {
+                    let name = title.name().to_ascii_lowercase();
+                    if name == query_lower {
+                        0u8
+                    } else if name.starts_with(&query_lower) {
+                        1
+                    } else if name.contains(&query_lower) {
+                        2
+                    } else {
+                        3
+                    }
+                })
+                .min()
+                .unwrap_or(u8::MAX);
+            (
+                best_rank,
+                u8::from(*mode != preferred_mode),
+                entries
+                    .iter()
+                    .position(|title| HomeMode::of(title) == *mode)
+                    .unwrap_or(usize::MAX),
+            )
         });
         for (mode, label) in rows {
             let titles: Vec<Title> = entries

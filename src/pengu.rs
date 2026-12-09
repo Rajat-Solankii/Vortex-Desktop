@@ -178,15 +178,20 @@ fn first_line(text: Option<&str>) -> String {
 /// PenguPlay's playable streams for `target`, best quality first. Its promo entries and
 /// placeholders are left out.
 pub fn streams(manifest: &str, target: Target) -> Result<Vec<Stream>, String> {
-    let kind = if target.series { Kind::Tv } else { Kind::Movie };
+    let Target::Tmdb {
+        id: tmdb_id,
+        series,
+        season,
+        episode,
+    } = target
+    else {
+        return Err(format!("{NAME} is only used for movies and TV shows."));
+    };
+    let kind = if series { Kind::Tv } else { Kind::Movie };
     // PenguPlay also takes `tmdb:` ids, for titles without an IMDb id.
-    let imdb = catalog::imdb_id(kind, target.tmdb_id)
-        .unwrap_or_else(|_| format!("tmdb:{}", target.tmdb_id));
-    let (kind, id) = if target.series {
-        (
-            "series",
-            format!("{imdb}:{}:{}", target.season, target.episode),
-        )
+    let imdb = catalog::imdb_id(kind, tmdb_id).unwrap_or_else(|_| format!("tmdb:{tmdb_id}"));
+    let (kind, id) = if series {
+        ("series", format!("{imdb}:{season}:{episode}"))
     } else {
         ("movie", imdb)
     };

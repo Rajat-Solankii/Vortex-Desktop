@@ -707,11 +707,18 @@ pub(crate) fn mode_pill(
 
 /// "Movie • Action • 2026 • ★ 7.7", the app's hero meta row.
 fn hero_meta_line(ui: &Ui, title: &Title, width: f32, wide: bool) -> std::sync::Arc<Galley> {
-    let mut parts = vec![if title.kind() == Kind::Tv {
-        "Series".to_owned()
+    let kind_label = if title.is_anilist() {
+        if title.anilist_movie {
+            "Anime Movie"
+        } else {
+            "Anime"
+        }
+    } else if title.kind() == Kind::Tv {
+        "Series"
     } else {
-        "Movie".to_owned()
-    }];
+        "Movie"
+    };
+    let mut parts = vec![kind_label.to_owned()];
     if let Some(genre) = first_genre(title) {
         parts.push(genre.to_owned());
     }
@@ -742,8 +749,11 @@ fn hero_meta_line(ui: &Ui, title: &Title, width: f32, wide: bool) -> std::sync::
     ui.painter().layout_job(job)
 }
 
-/// "Mar 5, 2026" from "2026-03-05".
+/// "Mar 5, 2026" from "2026-03-05", or "2026" when only the year is known.
 fn release_label(date: &str) -> Option<String> {
+    if date.len() == 4 && date.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Some(date.to_owned());
+    }
     let mut parts = date.split('-');
     let (year, month, day) = (parts.next()?, parts.next()?, parts.next()?);
     let month = [
@@ -754,16 +764,16 @@ fn release_label(date: &str) -> Option<String> {
 }
 
 /// The title's first genre name.
-fn first_genre(title: &Title) -> Option<&'static str> {
+fn first_genre(title: &Title) -> Option<&str> {
+    if let Some(first) = title.genres.first() {
+        return Some(first.name.as_str());
+    }
     let ids = title.genre_ids();
     let id = *ids.first()?;
     genre_list(title.kind())
         .iter()
-        .chain(genre_list(if title.kind() == Kind::Tv {
-            Kind::Movie
-        } else {
-            Kind::Tv
-        }))
+        .chain(genre_list(Kind::Tv))
+        .chain(genre_list(Kind::Movie))
         .find(|(genre, _)| *genre == id)
         .map(|(_, name)| *name)
 }
@@ -1467,12 +1477,12 @@ fn genre_tiles(ui: &mut Ui, inset: f32, mode: HomeMode, actions: &mut HomeAction
     ui.add_space(SECTION_GAP);
 }
 
-/// Which TMDB genre list a mode's tiles use: anime are series.
+/// Which genre list a mode's tiles use.
 pub(crate) fn genre_kind(mode: HomeMode) -> Kind {
-    if mode == HomeMode::Movies {
-        Kind::Movie
-    } else {
-        Kind::Tv
+    match mode {
+        HomeMode::Movies => Kind::Movie,
+        HomeMode::Series => Kind::Tv,
+        HomeMode::Anime => Kind::Anime,
     }
 }
 
@@ -1633,7 +1643,7 @@ pub(crate) fn continue_card(
         let fraction = entry.fraction();
         let pad = 10.0;
         let mut bottom = rect.bottom() - if fraction > 0.0 { 14.0 } else { pad };
-        if title.kind() == Kind::Tv {
+        if title.is_series() {
             let galley = painter.layout_no_wrap(
                 format!("S{} E{}", entry.season, entry.episode),
                 medium(12.0),

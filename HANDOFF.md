@@ -14,14 +14,17 @@ branch `ccr-f0127c8b-kl7q5k` on GitHub still has 7 Claude-authored commits and c
 $env:VORTEX_API_HOST="https://your-api-host"   # never hardcoded; CI uses the secret
 cargo run                                       # the app
 cargo build -p vortex-setup --release           # the installer (see "Installer")
-cargo test                                      # 38 tests + 1 ignored live test
+cargo test                                      # 46 tests + 2 ignored live tests
 cargo test live_servers -- --ignored --nocapture  # checks each server against the live sites
+cargo test live_anime_pipeline -- --ignored --nocapture  # checks AniList + anime servers live
 ```
 
 Playback needs libmpv: `libmpv-2.dll` next to the exe on Windows (CI bundles it), `brew install
 mpv` on macOS, `libmpv2` on Linux. Debug-only hooks: `VORTEX_APP_ID` (separate profile),
-`VORTEX_DEBUG_PLAY` (including `server2:movie:<id>` / `server2:tv:<id>:<s>:<e>`),
-`VORTEX_DEBUG_DOWNLOADS[_PLAY]`, `VORTEX_DEBUG_SNIFF=<embed url>`, `VORTEX_SETUP_DIR` (installer test folder).
+`VORTEX_DEBUG_DETAILS` (title substring, `1`, or `anime:<id>`), `VORTEX_DEBUG_PLAY` (including
+`server2:movie:<id>`, `server2:tv:<id>:<s>:<e>`, and `anime:<id>[:<ep>[:<1..6>]]`),
+`VORTEX_DEBUG_DOWNLOADS[_PLAY]` (`tv:...`, `movie:...`, `anime:...`), `VORTEX_DEBUG_SNIFF=<embed url>`,
+`VORTEX_MPV_LOG=<path>`, `VORTEX_SETUP_DIR` (installer test folder).
 
 ## CI: build, sign, post to Telegram
 
@@ -100,27 +103,29 @@ Implemented like the Android app's WebView sniffer: `src/sniffer/` (`mod.rs`, `w
   macOS/Linux sniffing (`SUPPORTED` is Windows-only), and `nxsha.space` only loads subtitles lazily
   when its Subtitles menu is opened.
 
-### 3. Anime: AniList only, never TMDB (user's explicit rule) — not started
+### 3. Anime: AniList only, never TMDB — implemented
 
-The Android app (`VortexNewUI/.../features/vortex/AnilumosAnimeBackend.kt`) does anime fully
-from AniList ids:
-- Catalog, search and details: AniList GraphQL `https://graphql.anilist.co`; logos, backdrops
-  and episodes: Konoha CDN (`cdn.jsdelivr.net/gh/anilifecommunity/media-index@main/data`) and
-  ani.zip (`https://api.ani.zip/mappings?anilist_id=`).
-- Streams, raced in order: "Anime Server 1 · Multi-Language" = Vortex Server 2 through ani.zip's
-  `themoviedb_id` + season/episode (on desktop this waits for item 2); AniPm sub; AniChan sub;
-  AnimeHeaven (direct mp4); then AniPm/AniChan dub. Labels: AniPm = Anime Server 2 (sub) /
-  3 (dub), AniChan = 4 / 5, AnimeHeaven = 6.
-- **AniPm works over plain HTTP** (checked with Aoashi, AniList 134732, ep 1):
-  `ani.pm/api/anime/playback-bootstrap/anilist/{id}?ep={n}&lang=sub&core=0` →
-  `settlarSelection` → `ani.pm/api/anime/settlar/session?selection=…&provider=anipm&ep=…&channel=sub&telemetry=0`
-  → `embedUrl` (`t=` token) → `embed.settlar.io/api/embed/session?t=…` → `source` (HLS with
-  subtitles inside). Headers: a Chrome mobile User-Agent and `Accept: application/json`.
-- AniChan (`anichan.to`, session cookie from `POST /api/watch/session`) answered but returned
-  no servers for Aoashi ep 1.
-- Desktop today: the Anime page uses TMDB discover (`with_original_language=ja`) and
-  `Title::is_anime()`; replace it with an AniList-backed section, details and episode list,
-  and play through the anime servers above.
+Implemented in `src/anime.rs` and wired across catalog, search, genres, calendar, library,
+details, downloads, and playback (`Kind::Anime` / `Target::Anime`):
+- **Catalog, search, discover, genres, and calendar**: powered by AniList GraphQL
+  (`https://graphql.anilist.co` with a 2-slot concurrency gate and HTTP 429 retries) with
+  franchise prequel/sequel deduplication and the 18 AniList genres. Combined multi-search
+  queries AniList in parallel for the Anime row while filtering Japanese animation out of TMDB
+  results; Calendar entries open AniList IDs directly without any TMDB lookup.
+- **Details, logos, multi-season episodes, and recommendations**: merges AniList GraphQL,
+  Konoha CDN (`cdn.jsdelivr.net/gh/anilifecommunity/media-index@main/data`), and `api.ani.zip`
+  mappings (`Season.anilist_id` maps each season to its own AniList entry and aired episodes).
+- **Playback (`Server::ANIME_ALL`)**: player Sources list shows **Anime Server 1 · Multi-Language**
+  (Server 2 WebView2 sniffer via `api.ani.zip` TMDB cross-mapping), **Anime Server 2 · Sub** /
+  **3 · Dub** (AniPm / Settlar), **Anime Server 4 · Sub** / **5 · Dub** (AniChan), and
+  **Anime Server 6** (AnimeHeaven), keeping `Server::ALL` unchanged for Movies/TV and skipping
+  PenguPlay for Anime. Added a `curl` TLS fallback (`extractor::curl_command` / `curl_bytes` and
+  `stream_server` `proxy_via_curl` on HTTP 403) because `embed.settlar.io` / `media.settlar.io`
+  reject `rustls` fingerprints with Cloudflare 403 while `curl` succeeds cleanly.
+- Verified with `VORTEX_API_HOST=""`: unit tests (`cargo test --locked`: 46 passed), live
+  `live_anime_pipeline` (Demon Slayer multi-season detail, Aoashi search, AniPm Sub/Dub), GUI
+  details/search smoke runs, and live `libmpv` playback (`anime:134732:1:2` on AniPm Sub with
+  10 subtitle tracks and `anime:134732:1:1` on Anime Server 1).
 
 ### 4. Freeze / crash after resizing — not reproduced
 

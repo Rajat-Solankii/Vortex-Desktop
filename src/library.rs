@@ -290,6 +290,7 @@ impl Vortex {
                 let name = genre_list(Kind::Movie)
                     .iter()
                     .chain(genre_list(Kind::Tv))
+                    .chain(genre_list(Kind::Anime))
                     .find(|(genre, _)| *genre == id)
                     .map(|(_, name)| *name);
                 if let Some(name) = name
