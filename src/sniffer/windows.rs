@@ -2,6 +2,8 @@
 
 use std::{
     cell::RefCell,
+    fs,
+    path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -16,78 +18,181 @@ use webview2_com::{
     },
     WebResourceRequestedEventHandler, take_pwstr,
 };
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::{
+    Foundation::HWND,
+    Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn},
+    System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx},
+    UI::WindowsAndMessaging::{HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos},
+};
 use windows_core::{HSTRING, Interface, PCWSTR, PWSTR, w};
 use wry::{
     NewWindowResponse, PermissionResponse, WebView, WebViewBuilder, WebViewBuilderExtWindows,
     WebViewExtWindows,
 };
 
-use super::{Captured, Job, is_stream_url, rank, shield};
+use super::{Captured, Job, is_stream_url, is_subtitle_url, rank, shield};
 
 /// After the first stream, how long a better one (a master playlist) may still arrive.
 const SETTLE: Duration = Duration::from_millis(700);
+/// `ERROR_BUSY` (`0x800700AA`) from WebView2 when another process or run holds the data folder.
+const ERROR_BUSY: windows_core::HRESULT = windows_core::HRESULT(0x8007_00AA_u32 as i32);
+const MAX_ENV_ATTEMPTS: usize = 4;
 
 /// Clicks the player now and then: some only fetch their stream once playback starts.
 const NUDGE_SCRIPT: &str = r#"(() => {
   const tap = () => {
     for (const video of document.querySelectorAll('video')) {
-      video.muted = true;
-      const playing = video.play && video.play();
-      if (playing && playing.catch) playing.catch(() => {});
+      if (video.currentSrc || video.src) {
+        video.muted = true;
+        const playing = video.play && video.play();
+        if (playing && playing.catch) playing.catch(() => {});
+      }
     }
     const button = document.querySelector(
-      '.vjs-big-play-button, .jw-icon-display, .plyr__control--overlaid, [aria-label="Play"], button.play, #play');
+      '.vjs-big-play-button, .jw-icon-display, .plyr__control--overlaid, button.relative.z-10, [aria-label="Play"], [aria-label="Play video"], button[title="Play"], button.play, #play');
     if (button) button.click();
   };
-  setTimeout(tap, 1200);
-  setInterval(tap, 2500);
+  setTimeout(tap, 800);
+  setInterval(tap, 1500);
 })();"#;
 
-thread_local! {
-    static ENVIRONMENT: RefCell<Option<Result<ICoreWebView2Environment, String>>> =
-        const { RefCell::new(None) };
-    static STARTED: RefCell<bool> = const { RefCell::new(false) };
+#[derive(Default)]
+struct EnvState {
+    result: Option<Result<ICoreWebView2Environment, String>>,
+    pending: bool,
+    attempt: usize,
+    cleaned_stale: bool,
 }
 
-/// The WebView2 runtime, created once, muted, with autoplay allowed.
-fn environment(ctx: &egui::Context) -> Option<Result<ICoreWebView2Environment, String>> {
-    let first = STARTED.with_borrow_mut(|started| !std::mem::replace(started, true));
-    if first {
-        let ctx = ctx.clone();
-        // SAFETY: plain COM calls on the UI thread; the callback runs on this thread too.
-        let started = unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            let data = eframe::storage_dir(crate::APP_ID)
-                .map(|path| HSTRING::from(path.join("sniffer").as_path()))
-                .unwrap_or_default();
-            let options = CoreWebView2EnvironmentOptions::default();
-            options.set_additional_browser_arguments(
-                "--mute-audio --autoplay-policy=no-user-gesture-required \
-                 --disable-features=msWebOOUI,msPdfOOUI"
-                    .to_owned(),
-            );
-            CreateCoreWebView2EnvironmentWithOptions(
-                PCWSTR::null(),
-                &data,
-                &ICoreWebView2EnvironmentOptions::from(options),
-                &CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
-                    move |status, environment| {
-                        let result = status.map_err(|error| error.to_string()).and_then(|_| {
-                            environment.ok_or_else(|| "WebView2 is not available.".to_owned())
-                        });
-                        ENVIRONMENT.with_borrow_mut(|slot| *slot = Some(result));
-                        ctx.request_repaint();
-                        Ok(())
-                    },
-                )),
-            )
-        };
-        if let Err(error) = started {
-            ENVIRONMENT.with_borrow_mut(|slot| *slot = Some(Err(error.to_string())));
+thread_local! {
+    static ENVIRONMENT: RefCell<EnvState> = RefCell::new(EnvState::default());
+}
+
+fn sniffer_root() -> PathBuf {
+    eframe::storage_dir(&crate::app_id())
+        .map(|path| path.join("sniffer"))
+        .unwrap_or_else(|| std::env::temp_dir().join("vortex-sniffer"))
+}
+
+fn remove_stale_runs(root: &std::path::Path) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        // Remove previous per-run data folders (and legacy shared EBWebView) if no process locks them.
+        if (name.starts_with("run-") || name == "EBWebView") && path.is_dir() {
+            let _ = fs::remove_dir_all(path);
         }
     }
-    ENVIRONMENT.with_borrow(Clone::clone)
+}
+
+/// The WebView2 runtime, created once per process in a dedicated per-run folder so concurrent
+/// launches or lingering browser processes do not trigger `0x800700AA` ("resource in use").
+fn environment(ctx: &egui::Context) -> Option<Result<ICoreWebView2Environment, String>> {
+    let (cached, start_attempt) = ENVIRONMENT.with_borrow_mut(|state| {
+        if let Some(Ok(env)) = &state.result {
+            return (Some(Ok(env.clone())), None);
+        }
+        if state.pending {
+            return (None, None);
+        }
+        if let Some(Err(error)) = &state.result {
+            return (Some(Err(error.clone())), None);
+        }
+        if !state.cleaned_stale {
+            state.cleaned_stale = true;
+            remove_stale_runs(&sniffer_root());
+        }
+        state.pending = true;
+        state.attempt += 1;
+        (None, Some(state.attempt))
+    });
+    if cached.is_some() {
+        return cached;
+    }
+    let attempt = start_attempt?;
+    let data_dir = sniffer_root().join(format!("run-{}-{attempt}", std::process::id()));
+    let _ = fs::create_dir_all(&data_dir);
+    let data = HSTRING::from(data_dir.as_path());
+    let cb_ctx = ctx.clone();
+    // SAFETY: plain COM calls on the UI thread; the callback runs on this thread too.
+    let started = unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let options = CoreWebView2EnvironmentOptions::default();
+        options.set_additional_browser_arguments(
+            "--mute-audio --autoplay-policy=no-user-gesture-required \
+             --disable-features=msWebOOUI,msPdfOOUI"
+                .to_owned(),
+        );
+        CreateCoreWebView2EnvironmentWithOptions(
+            PCWSTR::null(),
+            &data,
+            &ICoreWebView2EnvironmentOptions::from(options),
+            &CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
+                move |status, environment| {
+                    let retry = status
+                        .as_ref()
+                        .err()
+                        .is_some_and(|err| err.code() == ERROR_BUSY)
+                        && attempt < MAX_ENV_ATTEMPTS;
+                    ENVIRONMENT.with_borrow_mut(|state| {
+                        state.pending = false;
+                        if retry {
+                            state.result = None;
+                        } else {
+                            let result = status.map_err(|error| error.to_string()).and_then(|_| {
+                                environment.ok_or_else(|| "WebView2 is not available.".to_owned())
+                            });
+                            state.result = Some(result);
+                        }
+                    });
+                    cb_ctx.request_repaint();
+                    Ok(())
+                },
+            )),
+        )
+    };
+    if let Err(error) = started {
+        let retry = error.code() == ERROR_BUSY && attempt < MAX_ENV_ATTEMPTS;
+        ENVIRONMENT.with_borrow_mut(|state| {
+            state.pending = false;
+            if retry {
+                state.result = None;
+            } else {
+                state.result = Some(Err(error.to_string()));
+            }
+        });
+        ctx.request_repaint();
+    }
+    ENVIRONMENT.with_borrow(|state| state.result.clone())
+}
+
+/// Clips the child WebView2 window to 1x1 pixel inside the client area and sends it to the bottom
+/// of the Z-order so it stays invisible while WebView2 still treats the page as visible.
+fn conceal_within_client(webview: &WebView) {
+    let mut window = HWND::default();
+    // SAFETY: plain Win32/WebView2 calls on the UI thread owning the controller.
+    unsafe {
+        if webview.controller().ParentWindow(&mut window).is_err() || window.is_invalid() {
+            return;
+        }
+        let _ = SetWindowPos(
+            window,
+            Some(HWND_BOTTOM),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+        let region = CreateRectRgn(0, 0, 1, 1);
+        if !region.is_invalid() && SetWindowRgn(window, Some(region), true) == 0 {
+            let _ = DeleteObject(region.into());
+        }
+    }
 }
 
 pub struct Active {
@@ -96,6 +201,7 @@ pub struct Active {
     job: Job,
     started: Instant,
     found: Rc<RefCell<Vec<Captured>>>,
+    subtitles: Rc<RefCell<Vec<String>>>,
     first_seen: Option<Instant>,
 }
 
@@ -117,12 +223,14 @@ impl Active {
             }
         };
         let found = Rc::new(RefCell::new(Vec::new()));
+        let subtitles = Rc::new(RefCell::new(Vec::new()));
         let built = WebViewBuilder::new()
             .with_environment(environment.clone())
-            // Off-screen but "visible", so the page plays as it would in a tab.
+            // Keep inside the window's client area so Chromium treats the page as visible and
+            // starts its player/provider queue, while `conceal_within_client` clips it to 1x1 px.
             .with_bounds(wry::Rect {
-                position: wry::dpi::LogicalPosition::new(-5000.0, -5000.0).into(),
-                size: wry::dpi::LogicalSize::new(960.0, 540.0).into(),
+                position: wry::dpi::LogicalPosition::new(0.0, 0.0).into(),
+                size: wry::dpi::LogicalSize::new(320.0, 180.0).into(),
             })
             .with_visible(true)
             .with_focused(false)
@@ -143,7 +251,14 @@ impl Active {
                 return Ok(None);
             }
         };
-        if let Err(error) = watch(&webview, &environment, Rc::clone(&found), ctx.clone()) {
+        conceal_within_client(&webview);
+        if let Err(error) = watch(
+            &webview,
+            &environment,
+            Rc::clone(&found),
+            Rc::clone(&subtitles),
+            ctx.clone(),
+        ) {
             log::warn(&format!("Couldn't watch the Server 2 page: {error}"));
         }
         Ok(Some(Self {
@@ -151,6 +266,7 @@ impl Active {
             job,
             started: Instant::now(),
             found,
+            subtitles,
             first_seen: None,
         }))
     }
@@ -164,9 +280,10 @@ impl Active {
                 .min_by_key(|captured| rank(&captured.url))
                 .cloned()
         };
-        if let Some(best) = best {
+        if let Some(mut best) = best {
             let first = *self.first_seen.get_or_insert_with(Instant::now);
             if rank(&best.url) == 0 || first.elapsed() >= SETTLE {
+                best.subtitles = self.subtitles.borrow().clone();
                 let _ = self.job.reply.send(Some(best));
                 return true;
             }
@@ -184,6 +301,7 @@ fn watch(
     webview: &WebView,
     environment: &ICoreWebView2Environment,
     found: Rc<RefCell<Vec<Captured>>>,
+    subtitles: Rc<RefCell<Vec<String>>>,
     ctx: egui::Context,
 ) -> windows_core::Result<()> {
     let core = webview.webview();
@@ -206,9 +324,6 @@ fn watch(
                 let mut uri = PWSTR::null();
                 request.Uri(&mut uri)?;
                 let uri = take_pwstr(uri);
-                if cfg!(debug_assertions) && std::env::var_os("VORTEX_DEBUG_SNIFF_LOG").is_some() {
-                    eprintln!("[sniff] request {}", uri.chars().take(160).collect::<String>());
-                }
                 if shield::blocks_request(&uri) {
                     let response = environment.CreateWebResourceResponse(
                         None,
@@ -217,6 +332,13 @@ fn watch(
                         w!("Content-Length: 0\r\n"),
                     )?;
                     args.SetResponse(&response)?;
+                    return Ok(());
+                }
+                if is_subtitle_url(&uri) {
+                    let mut subs = subtitles.borrow_mut();
+                    if !subs.contains(&uri) {
+                        subs.push(uri);
+                    }
                     return Ok(());
                 }
                 if is_stream_url(&uri) {
@@ -234,6 +356,7 @@ fn watch(
                     found.borrow_mut().push(Captured {
                         url: uri,
                         headers: kept,
+                        subtitles: Vec::new(),
                     });
                     ctx.request_repaint();
                 }

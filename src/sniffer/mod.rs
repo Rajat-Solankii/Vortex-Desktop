@@ -16,11 +16,12 @@ mod shield;
 #[cfg(target_os = "windows")]
 mod windows;
 
-/// A stream the page asked for, with the headers it sent.
+/// A stream the page asked for, with the headers it sent and any subtitle URLs it loaded.
 #[derive(Clone, Debug)]
 pub struct Captured {
     pub url: String,
     pub headers: Vec<(String, String)>,
+    pub subtitles: Vec<String>,
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -79,6 +80,16 @@ pub fn is_stream_url(url: &str) -> bool {
         || path.ends_with(".mkv")
         || path.ends_with(".webm")
         || lower.contains(".m3u8?")
+}
+
+/// Whether a request is an external subtitle file.
+pub fn is_subtitle_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    if !lower.starts_with("http") {
+        return false;
+    }
+    let path = lower.split(['?', '#']).next().unwrap_or(&lower);
+    path.ends_with(".vtt") || path.ends_with(".srt") || path.ends_with(".ass")
 }
 
 /// How good a capture is: master playlists beat variant playlists, which beat files.
@@ -180,5 +191,8 @@ mod tests {
         ));
         assert!(rank("https://a/master.m3u8") < rank("https://a/720p.m3u8"));
         assert!(rank("https://a/720p.m3u8") < rank("https://a/film.mp4"));
+        assert!(is_subtitle_url("https://subs.example/en.vtt?v=1"));
+        assert!(is_subtitle_url("https://subs.example/en.SRT"));
+        assert!(!is_subtitle_url("https://cdn.example/master.m3u8"));
     }
 }

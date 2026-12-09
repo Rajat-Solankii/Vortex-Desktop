@@ -20,8 +20,8 @@ cargo test live_servers -- --ignored --nocapture  # checks each server against t
 
 Playback needs libmpv: `libmpv-2.dll` next to the exe on Windows (CI bundles it), `brew install
 mpv` on macOS, `libmpv2` on Linux. Debug-only hooks: `VORTEX_APP_ID` (separate profile),
-`VORTEX_DEBUG_PLAY`, `VORTEX_DEBUG_DOWNLOADS[_PLAY]`, `VORTEX_DEBUG_SNIFF=<embed url>` and
-`VORTEX_DEBUG_SNIFF_LOG=1` (uncommitted, see Server 2), `VORTEX_SETUP_DIR` (installer test folder).
+`VORTEX_DEBUG_PLAY` (including `server2:movie:<id>` / `server2:tv:<id>:<s>:<e>`),
+`VORTEX_DEBUG_DOWNLOADS[_PLAY]`, `VORTEX_DEBUG_SNIFF=<embed url>`, `VORTEX_SETUP_DIR` (installer test folder).
 
 ## CI: build, sign, post to Telegram
 
@@ -74,31 +74,31 @@ notarised dmg). Signing steps have never run (no certificates yet).
   added unit tests verifying runtime/built-in precedence and `catalog_endpoint().is_some()` when a
   build-time HTTPS endpoint is set.
 
-### 2. Server 2 on desktop — **uncommitted**, not working yet
+### 2. Server 2 on desktop — working on Windows
 
 Only Server 1 returns a stream over plain HTTP (`live_servers` test: Server 1 OK for movie 550
 and tv 1396; 2,3,4,6,7 return pages without a stream; 5 is a bot challenge). Server 2's page is a
 Next.js player that calls `/api/servers` and `/api/sources` with AES-encrypted queries.
 **Decrypting that API was blocked as unauthorized access — do not go that way.**
 
-Work in progress, like the Android app's WebView sniffer: `src/sniffer/` (`mod.rs`,
-`windows.rs`, `shield.rs` restored from the old web player), wired in `main.rs`
-(`sniffer.pump(frame, ctx)` every frame) and `extractor.rs` (`Server::Nxsha` → `sniff()`,
-`RACE_BUDGET` 25 s). New Windows-only deps: `wry 0.57.3`, `webview2-com 0.39`, `windows 0.62`,
-`windows-core 0.62`. A hidden WebView2 child view loads the embed page with Vortex Shield
-blocking ads; `WebResourceRequested` (all frames) records the first `.m3u8`/master/`.mpd`/`.mp4`
-request with its Referer/Origin/User-Agent/Cookie, and libmpv plays it.
+Implemented like the Android app's WebView sniffer: `src/sniffer/` (`mod.rs`, `windows.rs`,
+`shield.rs`), wired in `main.rs` (`sniffer.pump(frame, ctx)` every frame) and `extractor.rs`
+(`Server::Nxsha` → `sniff()`, `RACE_BUDGET` 25 s). Windows deps: `wry 0.57.3`, `webview2-com 0.39`,
+`windows 0.62`, `windows-core 0.62`.
 
-Findings so far (debug runs with `VORTEX_DEBUG_SNIFF`):
-- The page loads but **never calls `/api/servers`**. Its provider queue only starts when the
-  page is not `hidden` and is `active`, so the off-screen view (bounds at -5000,-5000) is likely
-  treated as hidden. Next: keep the view inside the window's client area (tiny, or covered by
-  the egui surface), or keep it visible and clip it with `SetWindowRgn` like the old player did.
-- A second run failed with `0x800700AA` ("resource is in use") creating the controller. The
-  WebView2 data folder is `eframe::storage_dir(APP_ID)/sniffer` and ignores `VORTEX_APP_ID`;
-  give it a per-run or per-profile folder and handle a busy folder.
-- Not done: macOS/Linux sniffing (`SUPPORTED` is Windows-only), subtitles from Server 2,
-  removing the debug request log once it works.
+- Kept the WebView2 child inside the window's client area (`0, 0, 320x180`) at `HWND_BOTTOM`,
+  clipped to `1x1` pixel with `SetWindowRgn` so Chromium keeps `visibilityState === "visible"`
+  without covering the UI.
+- Updated `NUDGE_SCRIPT` to click the splash overlay play button (`button.relative.z-10`) as well
+  as `[aria-label="Play video"]`, and only call `video.play()` once `<video>` has a `src`.
+- Fixed `0x800700AA` ("resource in use") by using `app_id()` (honouring `VORTEX_APP_ID`) and a
+  per-run WebView2 data folder (`sniffer/run-{pid}-{attempt}`), cleaning stale folders on startup,
+  and retrying `ERROR_BUSY` up to 4 attempts.
+- Tested end-to-end on Windows through `libmpv` (`VORTEX_DEBUG_PLAY=server2:movie:550` and
+  `server2:tv:1396:1:1`, plus concurrent sniffer runs): both play video and audio in ~5–8 s.
+- Captures external `.vtt`/`.srt`/`.ass` requests if loaded automatically; remaining items:
+  macOS/Linux sniffing (`SUPPORTED` is Windows-only), and `nxsha.space` only loads subtitles lazily
+  when its Subtitles menu is opened.
 
 ### 3. Anime: AniList only, never TMDB (user's explicit rule) — not started
 

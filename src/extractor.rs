@@ -1169,11 +1169,21 @@ fn sniff(server: Server, embed_url: &str) -> Option<Media> {
     } else {
         StreamKind::Hls
     };
+    let subtitles = captured
+        .subtitles
+        .into_iter()
+        .enumerate()
+        .map(|(index, url)| Subtitle {
+            url,
+            language: "und".to_owned(),
+            label: format!("Subtitle {}", index + 1),
+        })
+        .collect();
     Some(Media {
         url: captured.url,
         kind,
         headers: captured.headers,
-        subtitles: Vec::new(),
+        subtitles,
         server,
         embed_url: embed_url.to_owned(),
     })

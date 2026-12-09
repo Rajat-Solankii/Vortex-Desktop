@@ -69,16 +69,24 @@ const SORTS: [(&str, &str); 3] = [
     ("newest", "Newest"),
 ];
 
-fn main() -> eframe::Result {
-    // Debug builds can keep test runs apart from real profiles and history:
-    // `VORTEX_APP_ID=me.watchvortex.desktop.test` stores everything under that id instead.
+/// The eframe storage id for this process. Debug builds allow `VORTEX_APP_ID` to keep test runs
+/// apart from real profiles and history.
+pub(crate) fn app_id() -> String {
     #[cfg(debug_assertions)]
-    let app_id = std::env::var("VORTEX_APP_ID")
-        .ok()
-        .filter(|id| id.starts_with(APP_ID))
-        .unwrap_or_else(|| APP_ID.to_owned());
+    {
+        std::env::var("VORTEX_APP_ID")
+            .ok()
+            .filter(|id| id.starts_with(APP_ID))
+            .unwrap_or_else(|| APP_ID.to_owned())
+    }
     #[cfg(not(debug_assertions))]
-    let app_id = APP_ID;
+    {
+        APP_ID.to_owned()
+    }
+}
+
+fn main() -> eframe::Result {
+    let app_id = app_id();
     log_crashes(&app_id);
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
