@@ -3664,6 +3664,9 @@ impl Vortex {
         );
         self.history.truncate(20);
         self.history_offset = 0.0;
+        self.player_panel = player_ui::Panel::None;
+        self.player_more = false;
+        self.player_locked = false;
         self.playback = Some(Playback {
             title: title.clone(),
             episode: (season, episode),

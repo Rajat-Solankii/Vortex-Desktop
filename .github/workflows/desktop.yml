@@ -37,7 +37,7 @@ jobs:
     env:
       SIGN: ${{ secrets.ES_USERNAME != '' && secrets.ES_CREDENTIAL_ID != '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Select stable Rust
         run: rustup default stable
       - name: Test and build
@@ -127,7 +127,7 @@ jobs:
             "$file : $($signature.Status) — $($signature.SignerCertificate.Subject)"
             if ($signature.Status -ne 'Valid') { exit 1 }
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: vortex-windows-x64
           path: dist/*
@@ -149,7 +149,7 @@ jobs:
       NOTARIZE: ${{ secrets.APPLE_ID != '' && secrets.APPLE_TEAM_ID != '' && secrets.APPLE_APP_PASSWORD != '' }}
       DMG: dist/Vortex-macos-${{ matrix.arch }}.dmg
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Select stable Rust
         run: rustup default stable
       - name: Test and build
@@ -194,7 +194,7 @@ jobs:
           xcrun notarytool submit "$DMG" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
           xcrun stapler staple "$DMG"
           spctl --assess --type open --context context:primary-signature --verbose "$DMG"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: vortex-macos-${{ matrix.arch }}
           path: ${{ env.DMG }}
@@ -204,7 +204,7 @@ jobs:
     name: Linux x64
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
@@ -222,7 +222,7 @@ jobs:
         run: |
           mkdir -p dist
           cp target/packages/vortex-linux-x64.tar.gz dist/Vortex-linux-x64.tar.gz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: vortex-linux-x64
           path: dist/Vortex-linux-x64.tar.gz
@@ -235,17 +235,17 @@ jobs:
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: vortex-*
           path: packages
           merge-multiple: true
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: source
           sparse-checkout: scripts/telegram_upload.py
           sparse-checkout-cone-mode: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Send the packages

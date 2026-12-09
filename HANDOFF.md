@@ -1,7 +1,6 @@
 # Handoff: where the work stopped (2026-12-09)
 
-Everything below is on `main` at `e10488d` unless it says **uncommitted**. The local working
-branch is `ccr-f0127c8b-kl7q5k`, kept equal to `main` (push with `git push origin HEAD:main`).
+Everything below is committed on `main` (pushed directly with `git push origin main`).
 
 **Commit rule:** every commit is authored by Rajat
 (`Rajat <65675683+Rajat-Solankii@users.noreply.github.com>`) with **no** `Co-Authored-By: Claude`
@@ -150,9 +149,13 @@ Scripted resizes, minimise/maximise and the user's own profile data never crashe
 ### 6. Smaller items
 
 - macOS and Linux packages do not bundle libmpv; macOS signing/notarisation untested.
-- GitHub warns that `actions/checkout@v4`, `upload-artifact@v4`, `download-artifact@v4`,
-  `setup-python@v5` run on deprecated Node 20: bump them.
+- **Bumped GitHub Actions off Node 20**: updated `.github/workflows/desktop.yml` to
+  `actions/checkout@v7`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, and
+  `actions/setup-python@v7` (all `node24`).
 - The eSigner action is used as `sslcom/esigner-codesign@develop` with `override: true`; first
   signed run needs checking.
-- Downloads were tested only against local test media, not real hosts.
-- An Episodes panel appeared open unexpectedly in one player capture; not investigated.
+- **Downloads tested against a real host**: verified `VORTEX_DEBUG_DOWNLOADS=anime:134732:1:1`
+  resolves and writes real media (`video.mp4.part` 51.5 MB) to `VORTEX_DOWNLOADS_DIR`, plus
+  added `curl` fallback on HTTP 403 in `downloads::Fetcher::bytes`.
+- **Player panel reset on playback start**: `start_playback` now clears `player_panel`,
+  `player_more`, and `player_locked` so no overlay panel carries over when starting a title.
