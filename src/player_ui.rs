@@ -255,7 +255,7 @@ impl Vortex {
     }
 
     /// Debug builds only: `VORTEX_DEBUG_PLAY=<url or file>` opens the player on that video,
-    /// so the player can be checked without a streaming server.
+    /// or `server2:movie:<id>` / `server2:tv:<id>:<s>:<e>` resolves and plays via Server 2.
     #[cfg(debug_assertions)]
     pub fn debug_autoplay(&mut self, ctx: &Context) {
         let Some(url) = std::env::var("VORTEX_DEBUG_PLAY")
@@ -270,6 +270,47 @@ impl Vortex {
         }
         // SAFETY: only read once, on the UI thread, before anything else reads it.
         unsafe { std::env::remove_var("VORTEX_DEBUG_PLAY") };
+        if let Some(spec) = url.strip_prefix("server2:") {
+            let parts: Vec<_> = spec.split(':').collect();
+            let parsed = match parts.as_slice() {
+                ["movie", id] => id.parse::<u32>().ok().map(|id| (Kind::Movie, id, 1, 1)),
+                ["tv", id, s, e] => Some((
+                    Kind::Tv,
+                    id.parse().ok().unwrap_or(0),
+                    s.parse().ok().unwrap_or(1),
+                    e.parse().ok().unwrap_or(1),
+                ))
+                .filter(|(_, id, _, _)| *id > 0),
+                _ => None,
+            };
+            if let Some((kind, id, season, episode)) = parsed {
+                let title = Title {
+                    id,
+                    media_type: Some(kind),
+                    title: (kind == Kind::Movie).then(|| format!("Debug #{id}")),
+                    name: (kind == Kind::Tv).then(|| format!("Debug #{id}")),
+                    overview: None,
+                    release_date: None,
+                    first_air_date: None,
+                    poster_path: None,
+                    backdrop_path: None,
+                    vote_average: None,
+                    runtime: None,
+                    number_of_seasons: None,
+                    status: None,
+                    seasons: Vec::new(),
+                    genres: Vec::new(),
+                    genre_ids: Vec::new(),
+                    original_language: None,
+                };
+                self.preferences.server = Server::ALL
+                    .iter()
+                    .position(|server| *server == Server::Nxsha)
+                    .map_or(0, |index| index + 1);
+                self.start_playback(&title, season, episode, ctx);
+                return;
+            }
+        }
         let Some(title) = self
             .history
             .first()
