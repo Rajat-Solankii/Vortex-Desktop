@@ -1081,16 +1081,24 @@ pub fn catalog_endpoint() -> Option<&'static str> {
     ENDPOINT
         .get_or_init(|| {
             let runtime = |name| std::env::var(name).ok();
-            resolve_endpoint(
-                runtime("VORTEX_CATALOG_API_URL")
-                    .as_deref()
-                    .or(option_env!("VORTEX_CATALOG_API_URL")),
-                runtime("VORTEX_API_HOST")
-                    .as_deref()
-                    .or(option_env!("VORTEX_API_HOST")),
+            resolve_with_env(
+                runtime("VORTEX_CATALOG_API_URL").as_deref(),
+                runtime("VORTEX_API_HOST").as_deref(),
+                option_env!("VORTEX_CATALOG_API_URL"),
+                option_env!("VORTEX_API_HOST"),
             )
         })
         .as_deref()
+}
+
+fn resolve_with_env(
+    runtime_url: Option<&str>,
+    runtime_host: Option<&str>,
+    builtin_url: Option<&str>,
+    builtin_host: Option<&str>,
+) -> Option<String> {
+    resolve_endpoint(runtime_url, runtime_host)
+        .or_else(|| resolve_endpoint(builtin_url, builtin_host))
 }
 
 fn resolve_endpoint(catalog_url: Option<&str>, api_host: Option<&str>) -> Option<String> {
@@ -1109,7 +1117,10 @@ fn resolve_endpoint(catalog_url: Option<&str>, api_host: Option<&str>) -> Option
 
 #[cfg(test)]
 mod tests {
-    use super::{Logo, Provider, normalize_providers, pick_logo, resolve_endpoint};
+    use super::{
+        Logo, Provider, catalog_endpoint, normalize_providers, pick_logo, resolve_endpoint,
+        resolve_with_env,
+    };
 
     #[test]
     fn merges_provider_listings_by_brand() {
@@ -1159,5 +1170,29 @@ mod tests {
             Some("https://full.example/api/tmdb")
         );
         assert_eq!(resolve_endpoint(Some("http://insecure"), None), None);
+        // Empty runtime vars must not shadow the endpoint compiled into a release build.
+        assert_eq!(
+            resolve_with_env(Some(""), Some("  "), Some(""), Some("https://api.example/"))
+                .as_deref(),
+            Some("https://api.example/api/tmdb")
+        );
+        // Runtime VORTEX_API_HOST overrides even a built-in placeholder URL.
+        assert_eq!(
+            resolve_with_env(
+                None,
+                Some("https://runtime.example"),
+                Some("https://example.invalid/api/tmdb"),
+                None,
+            )
+            .as_deref(),
+            Some("https://runtime.example/api/tmdb")
+        );
+        if option_env!("VORTEX_CATALOG_API_URL")
+            .into_iter()
+            .chain(option_env!("VORTEX_API_HOST"))
+            .any(|v| v.trim().starts_with("https://"))
+        {
+            assert!(catalog_endpoint().is_some());
+        }
     }
 }

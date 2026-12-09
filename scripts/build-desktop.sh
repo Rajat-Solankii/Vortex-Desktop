@@ -7,10 +7,17 @@ cd -- "$project_root"
 
 # The catalog is the same /api/tmdb backend the Vortex app uses: give either the full endpoint
 # or the app's VORTEX_API_HOST.
-case "${VORTEX_CATALOG_API_URL:-}:${VORTEX_API_HOST:-}" in
-    https://?*:*|*:https://?*) ;;
-    *) printf 'Set VORTEX_CATALOG_API_URL (HTTPS catalog endpoint) or VORTEX_API_HOST (HTTPS Vortex API host) before building.\n' >&2; exit 1 ;;
-esac
+has_https_url() {
+    local value="${1:-}"
+    value="${value#"${value%%[![:space:]]*}"}"
+    value="${value%"${value##*[![:space:]]}"}"
+    [[ "$value" =~ ^https://[^[:space:]]+$ ]]
+}
+
+if ! has_https_url "${VORTEX_CATALOG_API_URL:-}" && ! has_https_url "${VORTEX_API_HOST:-}"; then
+    printf 'Set VORTEX_CATALOG_API_URL (HTTPS catalog endpoint) or VORTEX_API_HOST (HTTPS Vortex API host) before building.\n' >&2
+    exit 1
+fi
 
 case "$(uname -s):$(uname -m)" in
     Darwin:arm64) artifact=vortex-macos-arm64 ;;

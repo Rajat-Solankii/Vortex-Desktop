@@ -62,15 +62,17 @@ notarised dmg). Signing steps have never run (no certificates yet).
 
 ## Open bugs and work still to do
 
-### 1. "This build has no configured catalog API" (reported with a screenshot) — not diagnosed
+### 1. "This build has no configured catalog API" — checked and hardened
 
-That message means `catalog_endpoint()` found no `https://` value in `VORTEX_CATALOG_API_URL`
-or `VORTEX_API_HOST`, neither at launch nor built in (`option_env!`). Unknown which build the user
-ran. Check: download the Windows artifact of the latest run and confirm the host is inside the
-exe; confirm the `VORTEX_API_HOST` secret starts with `https://` (the build script only checks
-the pattern); confirm the job env expression in `desktop.yml` (`VORTEX_CATALOG_API_URL:
-secrets.X || (secrets.HOST == '' && placeholder) || ''`). Builds before run 48152433131 used a
-placeholder (`example.invalid`) and also have no libmpv.
+- Checked CI runs `48155366084` (also the build in `%LOCALAPPDATA%\Programs\Vortex`) and
+  `48160929258`: `VORTEX_API_HOST` is set as an Actions secret starting with `https://`, embedded
+  into `vortex-desktop.exe` (`option_env!("VORTEX_API_HOST")`) with no `example.invalid`
+  placeholder, and opens HTTPS connections on startup.
+- Fixed `catalog_endpoint()` in `src/catalog.rs` so empty or invalid runtime env vars no longer
+  shadow the compiled-in endpoint, and runtime `VORTEX_API_HOST` overrides a built-in placeholder.
+- Tightened `scripts/build-desktop.sh` to trim whitespace and require a non-empty HTTPS URL, and
+  added unit tests verifying runtime/built-in precedence and `catalog_endpoint().is_some()` when a
+  build-time HTTPS endpoint is set.
 
 ### 2. Server 2 on desktop — **uncommitted**, not working yet
 
