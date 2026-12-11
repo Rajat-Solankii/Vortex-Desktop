@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -44,6 +45,8 @@ internal fun CalendarWideLayout(
     onDaySelected: (Long) -> Unit,
     onEntryClick: (CalendarEntry) -> Unit,
     onBack: () -> Unit,
+    calendarControls: (@Composable () -> Unit)? = null,
+    emptyAgendaMessage: String = "Nothing scheduled this month",
 ) {
     val tokens = MaterialTheme.nuvio
     val horizontal = tokens.spacing.screenHorizontal
@@ -57,7 +60,9 @@ internal fun CalendarWideLayout(
                 onBack = onBack,
                 modifier = Modifier.padding(horizontal = horizontal),
             )
+            calendarControls?.invoke()
         },
+        showEmptyContent = calendarControls != null,
     ) {
         if (viewMode == CalendarViewMode.MONTH) {
             Row(
@@ -90,7 +95,17 @@ internal fun CalendarWideLayout(
                 )
             }
         } else {
-            AgendaRows(
+            if (calendarControls != null) MonthNavigation(
+                state = state,
+                month = month,
+                selectedDay = selectedDay,
+                onMonthChange = onMonthChange,
+                onDaySelected = onDaySelected,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = horizontal),
+            )
+            if (calendarControls != null && state.days.isEmpty()) {
+                Text(emptyAgendaMessage, modifier = Modifier.padding(horizontal, 16.dp))
+            } else AgendaRows(
                 state = state,
                 bottomPadding = bottom,
                 onEntryClick = onEntryClick,
@@ -111,7 +126,7 @@ private fun AgendaRows(
     val horizontal = MaterialTheme.nuvio.spacing.screenHorizontal
     val todayIso = remember(state.today) { isoDateFromEpochDay(state.today) }
 
-    LaunchedEffect(state.days.isNotEmpty()) {
+    LaunchedEffect(state.days.firstOrNull()?.epochDay, state.focusDayIndex) {
         if (state.days.isNotEmpty()) listState.scrollToItem(state.focusDayIndex)
     }
 

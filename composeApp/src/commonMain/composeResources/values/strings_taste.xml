@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- First-run setup -->
+    <string name="setup_terms_title">Before you continue</string>
+    <string name="setup_terms_subtitle">Read and accept the Terms of Service to use Vortex.</string>
+    <string name="setup_terms_body_heading_1">1. Accepting these terms</string>
+    <string name="setup_terms_body_1">By using Vortex on any device you agree to these Terms of Service. If you do not agree, do not use Vortex.</string>
+    <string name="setup_terms_body_heading_2">2. What Vortex is</string>
+    <string name="setup_terms_body_2">Vortex is a media browser and player. It shows titles, artwork and information from public catalogues such as Cinemeta and AniList, and it plays links provided by third-party sources. Vortex does not host, upload or control any of the media it plays.</string>
+    <string name="setup_terms_body_heading_3">3. Your responsibility</string>
+    <string name="setup_terms_body_3">You alone are responsible for what you watch and for following the copyright laws of your country. Only watch content you have the right to access.</string>
+    <string name="setup_terms_body_heading_4">4. Copyright</string>
+    <string name="setup_terms_body_4">Vortex respects copyright. Since it hosts no media, takedown requests belong with the site that hosts the file. Vortex removes any reference it shows to infringing content when notified.</string>
+    <string name="setup_terms_body_heading_5">5. No warranty</string>
+    <string name="setup_terms_body_5">Vortex is provided as is, without any warranty. Sources may stop working at any time, and Vortex is not liable for any loss arising from its use.</string>
+    <string name="setup_terms_checkbox">I have read and agree to the Terms of Service</string>
+    <string name="setup_terms_accept">Accept and continue</string>
+    <string name="setup_terms_decline">Decline and exit</string>
+    <string name="setup_language_title">Select language</string>
+    <string name="setup_language_subtitle">Choose the language for the app interface.</string>
+    <string name="setup_subtitles_title">Subtitle language</string>
+    <string name="setup_subtitles_subtitle">Pick the language you want subtitles in. You can change it later in Settings.</string>
+    <string name="setup_done_title">You're all set!</string>
+    <string name="setup_done_subtitle">Next, tell us what you love and Home will be built around it.</string>
+    <string name="setup_get_started">Get started</string>
+
+    <!-- Pick your taste -->
+    <string name="taste_title">Pick your taste</string>
+    <string name="taste_subtitle">Choose at least %1$d movies and %1$d series you love. We'll build a For You row from them.</string>
+    <string name="taste_tab_movies">Movies (%1$d/%2$d)</string>
+    <string name="taste_tab_series">Series (%1$d/%2$d)</string>
+    <string name="taste_tab_movies_done">Movies ✓</string>
+    <string name="taste_tab_series_done">Series ✓</string>
+    <string name="taste_search_movies">Search for a movie…</string>
+    <string name="taste_search_series">Search for a series…</string>
+    <string name="taste_pick_more">Pick %1$d of each to continue</string>
+    <string name="taste_skip">Skip for now</string>
+    <string name="taste_your_picks">Your picks</string>
+    <string name="taste_more_like_this">More like your picks</string>
+    <string name="taste_no_results">Nothing found</string>
+    <string name="taste_load_failed">Couldn't load titles. Check your connection.</string>
+    <string name="taste_settings_title">Your taste</string>
+    <string name="taste_settings_summary">%1$d movies, %2$d series picked</string>
+    <string name="taste_settings_description">The titles behind your For You row.</string>
+    <string name="taste_save">Save</string>
+    <string name="taste_movies_label">Movies</string>
+    <string name="taste_series_label">Series</string>
+</resources>

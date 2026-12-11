@@ -2,6 +2,9 @@ package com.nuvio.app.features.downloads
 
 import com.nuvio.app.core.storage.DesktopStorage
 import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assume.assumeTrue
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.URI
@@ -9,6 +12,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
+import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -16,6 +20,65 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DesktopDownloadResumeTest {
+    @Test
+    fun hlsDownloadSavesVideoAndAudioWithTheSourceHeaders() = runBlocking {
+        fun ffmpeg(vararg args: String): Boolean {
+            val process = runCatching {
+                ProcessBuilder(listOf("ffmpeg", "-nostdin", "-v", "error") + args)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start()
+            }.getOrNull() ?: return false
+            if (!process.waitFor(15, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                return false
+            }
+            return process.exitValue() == 0
+        }
+        assumeTrue(ffmpeg("-version"))
+        val directory = createTempDirectory("vortex-hls-test").toFile()
+        val playlist = directory.resolve("sample.m3u8")
+        val output = directory.resolve("offline.mkv")
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        try {
+            assertTrue(ffmpeg(
+                "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=20",
+                "-f", "lavfi", "-i", "sine=frequency=440",
+                "-t", "2", "-c:v", "mpeg2video", "-c:a", "mp2",
+                "-f", "hls", "-hls_time", "1", playlist.path,
+            ))
+            server.createContext("/") { exchange ->
+                val name = exchange.requestURI.path.substringAfterLast('/')
+                val media = directory.resolve(name)
+                when {
+                    exchange.requestHeaders.getFirst("X-Test-Source") != "vortex" -> {
+                        exchange.sendResponseHeaders(403, -1)
+                        exchange.close()
+                    }
+                    !media.isFile -> {
+                        exchange.sendResponseHeaders(404, -1)
+                        exchange.close()
+                    }
+                    else -> {
+                        exchange.sendResponseHeaders(200, media.length())
+                        exchange.responseBody.use { body -> media.inputStream().use { it.copyTo(body) } }
+                    }
+                }
+            }
+            server.start()
+            val item = testItem("http://127.0.0.1:${server.address.port}/sample.m3u8", output.name).copy(
+                isHls = true,
+                sourceHeaders = mapOf("X-Test-Source" to "vortex"),
+            )
+            val size = withTimeout(20_000) { saveDesktopHlsDownload(DownloadPlatformRequest(item), output) { _, _ -> } }
+            assertTrue(size > 0)
+            assertTrue(ffmpeg("-i", output.path, "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-"))
+        } finally {
+            server.stop(0)
+            directory.deleteRecursively()
+        }
+    }
+
     @Test
     fun dropped_connections_resume_from_the_partial_file_instead_of_failing() {
         val payload = Random(42).nextBytes(3 * 1024 * 1024)

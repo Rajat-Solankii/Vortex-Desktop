@@ -177,6 +177,7 @@ actual suspend fun httpRequestRaw(
     followRedirects: Boolean,
     maxResponseBodyBytes: Int,
     bodyBytes: ByteArray?,
+    requestTimeoutMs: Long,
 ): RawHttpResponse =
     addonHttpClient
         .request {

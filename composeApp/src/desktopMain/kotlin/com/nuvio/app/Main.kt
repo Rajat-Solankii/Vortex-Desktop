@@ -137,7 +137,7 @@ fun main(args: Array<String>) {
 
         SwingWindow(
             onCloseRequest = closeApplication,
-            title = if (smokePlayerUrl == null) "Nuvio" else "Nuvio Player Smoke",
+            title = if (smokePlayerUrl == null) "Vortex" else "Vortex Player Smoke",
             state = windowState,
             icon = painterResource(appIconState.selected.transparentPreviewResource),
             init = ::configureMacosWindowBeforePeer,
@@ -153,14 +153,32 @@ fun main(args: Array<String>) {
                 (window.contentPane as? JComponent)?.isOpaque = true
             }
             LaunchedEffect(window, appIconState.selected) {
-                val backgroundSuffix = "-transparent"
-                val iconPath = "icons/app-icon-${appIconState.selected.key}$backgroundSuffix.png"
+                val iconPath = "icons/vortex-app-icon-transparent.png"
                 runCatching {
                     Thread.currentThread().contextClassLoader.getResourceAsStream(iconPath)?.use { stream ->
                         ImageIO.read(stream)
                     }
                 }.getOrNull()?.let { image ->
-                    window.iconImages = listOf(image)
+                    val sizedIcons = listOf(16, 24, 32, 48, 64, 128, 256).map { size ->
+                        if (image.width == size && image.height == size) {
+                            image
+                        } else {
+                            java.awt.image.BufferedImage(size, size, java.awt.image.BufferedImage.TYPE_INT_ARGB).apply {
+                                val g = createGraphics()
+                                g.setRenderingHint(
+                                    java.awt.RenderingHints.KEY_INTERPOLATION,
+                                    java.awt.RenderingHints.VALUE_INTERPOLATION_BICUBIC,
+                                )
+                                g.setRenderingHint(
+                                    java.awt.RenderingHints.KEY_RENDERING,
+                                    java.awt.RenderingHints.VALUE_RENDER_QUALITY,
+                                )
+                                g.drawImage(image, 0, 0, size, size, null)
+                                g.dispose()
+                            }
+                        }
+                    }
+                    window.iconImages = sizedIcons
                 }
             }
 
@@ -262,6 +280,7 @@ fun main(args: Array<String>) {
 
 private fun configureDesktopChrome() {
     if (System.getProperty("os.name").contains("mac", ignoreCase = true)) {
+        System.setProperty("apple.awt.application.name", "Vortex")
         System.setProperty("apple.awt.application.appearance", MacosDarkAquaAppearance)
         // AWT only installs a window's JMenuBar in the macOS screen menu bar when this is set
         // before AWT starts; otherwise it would be drawn inside our full-window-content window.

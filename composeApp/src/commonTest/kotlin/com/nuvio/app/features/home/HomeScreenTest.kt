@@ -1,5 +1,11 @@
 package com.nuvio.app.features.home
 
+import com.nuvio.app.features.addons.AddonCatalog
+import com.nuvio.app.features.addons.AddonExtraProperty
+import com.nuvio.app.features.addons.AddonManifest
+import com.nuvio.app.features.addons.AddonResource
+import com.nuvio.app.features.addons.ManagedAddon
+import com.nuvio.app.features.addons.VORTEX_CINEMETA
 import com.nuvio.app.features.cloud.CloudLibraryFile
 import com.nuvio.app.features.cloud.CloudLibraryItem
 import com.nuvio.app.features.cloud.CloudLibraryItemType
@@ -7,6 +13,9 @@ import com.nuvio.app.features.cloud.CloudLibraryProviderState
 import com.nuvio.app.features.cloud.CloudLibraryUiState
 import com.nuvio.app.features.cloud.playbackVideoId
 import com.nuvio.app.features.debrid.DebridProviders
+import com.nuvio.app.features.taste.TastePick
+import com.nuvio.app.features.taste.TasteProfile
+import com.nuvio.app.features.taste.TmdbGenres
 import com.nuvio.app.features.watchprogress.CachedInProgressItem
 import com.nuvio.app.features.watchprogress.CachedNextUpItem
 import com.nuvio.app.features.watchprogress.ContinueWatchingClickAction
@@ -960,6 +969,70 @@ class HomeScreenTest {
 
         assertFalse(hasUsableHomeNextUpMetadata(decision.item))
         assertEquals(HomeNextUpCandidateMetadataOutcome.Dismissed, decision.outcome)
+    }
+
+    @Test
+    fun `tmdb genre labels map cleanly to cinemeta genre queries`() {
+        assertEquals("Sci-Fi", TmdbGenres.toCinemetaGenre("Science Fiction"))
+        assertEquals("Sci-Fi", TmdbGenres.toCinemetaGenre("Sci-Fi & Fantasy"))
+        assertEquals("Action", TmdbGenres.toCinemetaGenre("Action & Adventure"))
+        assertEquals("War", TmdbGenres.toCinemetaGenre("War & Politics"))
+        assertEquals("Family", TmdbGenres.toCinemetaGenre("Kids"))
+        assertEquals("Reality-TV", TmdbGenres.toCinemetaGenre("Reality"))
+        assertEquals("Action", TmdbGenres.forType("movie")[28])
+        assertEquals("Sci-Fi & Fantasy", TmdbGenres.forType("series")[10765])
+        assertEquals(878, TmdbGenres.idFor("movie", "Sci-Fi"))
+    }
+
+    @Test
+    fun `taste and genre row definitions wire For You and mapped movie plus series rows`() {
+        val cinemeta = ManagedAddon(
+            manifestUrl = VORTEX_CINEMETA,
+            manifest = AddonManifest(
+                id = "com.linvo.cinemeta",
+                name = "Cinemeta",
+                description = "",
+                version = "1.0.0",
+                resources = listOf(AddonResource(name = "catalog", types = listOf("movie", "series"))),
+                types = listOf("movie", "series"),
+                catalogs = listOf(
+                    AddonCatalog(
+                        type = "movie",
+                        id = "top",
+                        name = "Popular",
+                        extra = listOf(AddonExtraProperty(name = "genre", options = listOf("Action", "Sci-Fi"))),
+                    ),
+                    AddonCatalog(
+                        type = "series",
+                        id = "top",
+                        name = "Popular",
+                        extra = listOf(AddonExtraProperty(name = "genre", options = listOf("Drama", "Sci-Fi"))),
+                    ),
+                ),
+                transportUrl = VORTEX_CINEMETA,
+            ),
+        )
+        val taste = TasteProfile(
+            picks = listOf(TastePick(tmdbId = 10, type = "movie", name = "Matrix", genres = listOf("Science Fiction"))),
+            movieGenreRows = listOf("Science Fiction", "Action"),
+            seriesGenreRows = listOf("Sci-Fi & Fantasy", "War & Politics"),
+        )
+
+        val tasteDefs = buildTasteHomeCatalogDefinitions(listOf(cinemeta), taste)
+        val genreDefs = buildGenreRowHomeCatalogDefinitions(listOf(cinemeta), taste)
+
+        assertEquals(listOf(FOR_YOU_CATALOG_KEY), tasteDefs.map(HomeCatalogDefinition::key))
+        assertTrue(tasteDefs.single().isTasteForYou)
+        assertEquals(
+            listOf(
+                "${GENRE_ROW_KEY_PREFIX}movie:Science Fiction",
+                "${GENRE_ROW_KEY_PREFIX}movie:Action",
+                "${GENRE_ROW_KEY_PREFIX}series:Sci-Fi & Fantasy",
+                "${GENRE_ROW_KEY_PREFIX}series:War & Politics",
+            ),
+            genreDefs.map(HomeCatalogDefinition::key),
+        )
+        assertEquals(listOf("Sci-Fi", "Action", "Sci-Fi", "War"), genreDefs.map(HomeCatalogDefinition::genre))
     }
 
     @Test

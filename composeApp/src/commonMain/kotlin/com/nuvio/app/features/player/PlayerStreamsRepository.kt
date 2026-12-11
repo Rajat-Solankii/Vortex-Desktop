@@ -1,5 +1,7 @@
 package com.nuvio.app.features.player
 
+import com.nuvio.app.isDesktop
+
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.features.addons.AddonRepository
@@ -20,6 +22,9 @@ import com.nuvio.app.features.streams.StreamBadgeSettingsRepository
 import com.nuvio.app.features.streams.StreamLoadCompletion
 import com.nuvio.app.features.streams.StreamSearchSessions
 import com.nuvio.app.features.streams.StreamSearchTargets
+import com.nuvio.app.features.streams.effectiveStreamManifest
+import com.nuvio.app.features.streams.resolveCompatibleAddonStreamTargets
+import com.nuvio.app.features.streams.streamAddonsSignature
 import com.nuvio.app.features.streams.withoutPendingGroups
 import com.nuvio.app.features.streams.StreamsUiState
 import com.nuvio.app.features.streams.sortedForGroupedDisplay
@@ -136,6 +141,12 @@ object PlayerStreamsRepository {
         cancelEpisodeStreamsJob()
     }
 
+    /** Pauses heavy local plugin scrapers & episode preloads while leaving in-player source queries (e.g. PenguPlay) active. */
+    fun pauseScrapersOnlyForPlayback() {
+        PluginRepository.setLocalPluginSearchPaused(true)
+        cancelEpisodeStreamsJob()
+    }
+
     private fun cancelSourceJob() {
         val job = sourceJob ?: return
         job.cancel()
@@ -215,8 +226,11 @@ object PlayerStreamsRepository {
         } else {
             PluginsUiState(pluginsEnabled = false)
         }
-        val requestKey = "$type::$videoId::$season::$episode::pluginsGrouped=${pluginUiState.groupStreamsByRepository}"
+        val currentAddons = AddonRepository.uiState.value.addons
+        val addonsSig = currentAddons.streamAddonsSignature()
+        val requestKey = "$type::$videoId::$season::$episode::pluginsGrouped=${pluginUiState.groupStreamsByRepository}::$addonsSig"
         PluginRepository.setLocalPluginSearchPaused(false)
+        AddonRepository.retryMissingEnabledManifests()
         val current = stateFlow.value
         val cachedKey = requestKeyHolder()
         if (
@@ -259,7 +273,7 @@ object PlayerStreamsRepository {
         val isNativeServerRequest = ServerStreams.isNativeRequest(videoId)
         val serverSources = ServerStreams.sources(type, videoId, season, episode, forceRefresh)
         val preferredGroupIds = serverSources.filter { it.preferred }.mapTo(mutableSetOf()) { it.addonId }
-        val installedAddons = if (isNativeServerRequest) emptyList() else AddonRepository.uiState.value.addons.enabledAddons()
+        val installedAddons = if (isNativeServerRequest) emptyList() else currentAddons.enabledAddons()
         PlayerSettingsRepository.ensureLoaded()
         val playerSettings = PlayerSettingsRepository.uiState.value
         val debridSettings = DebridSettingsRepository.snapshot()
@@ -284,9 +298,9 @@ object PlayerStreamsRepository {
             return
         }
 
-        val streamAddons = installedAddons
+        val syncStreamAddons = installedAddons
             .mapNotNull { addon ->
-                val manifest = addon.manifest ?: return@mapNotNull null
+                val manifest = addon.effectiveStreamManifest() ?: return@mapNotNull null
                 if (!manifest.supportsStream(type, videoId)) return@mapNotNull null
 
                 InstalledStreamAddonTarget(
@@ -296,8 +310,13 @@ object PlayerStreamsRepository {
                     manifestUrl = addon.manifestUrl,
                 )
             }
+        val mayNeedAsyncCompatResolution = !isNativeServerRequest && installedAddons.any { addon ->
+            val manifest = addon.effectiveStreamManifest()
+            manifest == null || (!manifest.supportsStream(type, videoId) &&
+                (videoId.startsWith("anilist:", true) || videoId.startsWith("tmdb:", true) || type.equals("anime", true)))
+        }
 
-        if (streamAddons.isEmpty() && pluginProviderGroups.isEmpty() && serverSources.isEmpty() && usenetSource == null) {
+        if (syncStreamAddons.isEmpty() && !mayNeedAsyncCompatResolution && pluginProviderGroups.isEmpty() && serverSources.isEmpty() && usenetSource == null) {
             stateFlow.value = StreamsUiState(
                 isAnyLoading = false,
                 emptyStateReason = com.nuvio.app.features.streams.StreamsEmptyStateReason.NoCompatibleAddons,
@@ -309,27 +328,13 @@ object PlayerStreamsRepository {
             return
         }
 
-        val searchTargets = StreamSearchTargets(
-            type = type,
-            videoId = videoId,
-            season = season,
-            episode = episode,
-            streamAddons = streamAddons,
-            serverSources = serverSources,
-            pluginProviderGroups = pluginProviderGroups,
-            usenetSource = usenetSource,
-        )
-        val installedAddonOrder = BuiltInUsenetOrder.sourceOrder(
-            addonNames = streamAddons.map { it.addonName },
-            addonUrls = streamAddons.map { it.manifestUrl },
+        val syncAddonOrder = BuiltInUsenetOrder.sourceOrder(
+            addonNames = syncStreamAddons.map { it.addonName },
+            addonUrls = syncStreamAddons.map { it.manifestUrl },
             usenetName = usenetSource?.addonName,
             addonsAbove = UsenetRepository.sources().addonsAbove,
         )
-        log.d {
-            "targets $panelName request=$requestKey installed=${installedAddons.size} " +
-                "compatible=${streamAddons.size} plugins=${pluginProviderGroups.size}"
-        }
-        val initialGroups = StreamAutoPlaySelector.orderAddonStreams(streamAddons.map { addon ->
+        val initialGroups = StreamAutoPlaySelector.orderAddonStreams(syncStreamAddons.map { addon ->
             AddonStreamGroup(
                 addonName = addon.addonName,
                 addonId = addon.addonId,
@@ -344,8 +349,8 @@ object PlayerStreamsRepository {
                 isLoading = true,
             )
         } + serverSources.map { it.loadingGroup() } + listOfNotNull(usenetSource?.loadingGroup()),
-            installedAddonOrder, preferredGroupIds)
-        val isInitiallyLoading = initialGroups.any { it.isLoading }
+            syncAddonOrder, preferredGroupIds)
+        val isInitiallyLoading = initialGroups.any { it.isLoading } || mayNeedAsyncCompatResolution
         stateFlow.value = StreamsUiState(
             groups = initialGroups,
             activeAddonIds = initialGroups.map { it.addonId }.toSet(),
@@ -354,6 +359,75 @@ object PlayerStreamsRepository {
         log.d { "state $panelName request=$requestKey stage=initial ${stateFlow.value.streamDiagnostics()}" }
 
         val job = scope.launch {
+            if (mayNeedAsyncCompatResolution) {
+                AddonRepository.awaitPendingEnabledManifests(timeoutMs = 4_000L)
+            }
+            val effectiveInstalledAddons = if (isNativeServerRequest) emptyList() else AddonRepository.uiState.value.addons.enabledAddons()
+            val streamAddons = resolveCompatibleAddonStreamTargets(
+                addons = effectiveInstalledAddons,
+                type = type,
+                videoId = videoId,
+                parentMetaId = parentMetaId,
+                season = season,
+                episode = episode,
+            )
+            if (streamAddons.isEmpty() && pluginProviderGroups.isEmpty() && serverSources.isEmpty() && usenetSource == null) {
+                stateFlow.value = StreamsUiState(
+                    isAnyLoading = false,
+                    emptyStateReason = com.nuvio.app.features.streams.StreamsEmptyStateReason.NoCompatibleAddons,
+                )
+                return@launch
+            }
+            val searchTargets = StreamSearchTargets(
+                type = type,
+                videoId = videoId,
+                season = season,
+                episode = episode,
+                streamAddons = streamAddons,
+                serverSources = serverSources,
+                pluginProviderGroups = pluginProviderGroups,
+                usenetSource = usenetSource,
+                deferVortexPlayback = isDesktop && panelName == "sources",
+            )
+            val installedAddonOrder = BuiltInUsenetOrder.sourceOrder(
+                addonNames = streamAddons.map { it.addonName },
+                addonUrls = streamAddons.map { it.manifestUrl },
+                usenetName = usenetSource?.addonName,
+                addonsAbove = UsenetRepository.sources().addonsAbove,
+            )
+            val resolvedInitialGroups = StreamAutoPlaySelector.orderAddonStreams(streamAddons.map { addon ->
+                AddonStreamGroup(
+                    addonName = addon.addonName,
+                    addonId = addon.addonId,
+                    streams = emptyList(),
+                    isLoading = true,
+                )
+            } + pluginProviderGroups.map { providerGroup ->
+                AddonStreamGroup(
+                    addonName = providerGroup.addonName,
+                    addonId = providerGroup.addonId,
+                    streams = emptyList(),
+                    isLoading = true,
+                )
+            } + serverSources.map { it.loadingGroup() } + listOfNotNull(usenetSource?.loadingGroup()),
+                installedAddonOrder, preferredGroupIds)
+            val updatedKey = "$type::$videoId::$season::$episode::pluginsGrouped=${pluginUiState.groupStreamsByRepository}::${AddonRepository.uiState.value.addons.streamAddonsSignature()}"
+            setRequestKey(updatedKey)
+            stateFlow.update { existing ->
+                val byId = existing.groups.associateBy { it.addonId }
+                val merged = resolvedInitialGroups.map { g -> byId[g.addonId] ?: g }
+                val anyLoading = merged.any { it.isLoading }
+                existing.copy(
+                    groups = merged,
+                    activeAddonIds = merged.map { it.addonId }.toSet(),
+                    isAnyLoading = anyLoading,
+                )
+            }
+            log.d {
+                "targets $panelName request=$updatedKey installed=${effectiveInstalledAddons.size} " +
+                    "compatible=${streamAddons.size} plugins=${pluginProviderGroups.size}"
+            }
+
             val installedAddonIds = streamAddons.map { it.addonId }.toSet()
             val installedAddonNames = installedAddonOrder.toSet()
             val pluginRemainingByAddonId = pluginProviderGroups

@@ -24,6 +24,7 @@ internal fun PlayerScreen(
     onOpenInExternalPlayer: ((ExternalPlayerPlaybackRequest) -> Unit)? = null,
     onOpenExternalUrl: ((String) -> Unit)? = null,
     onOpenPartyMedia: (PartyMedia) -> Unit = {},
+    onOpenMeta: ((com.nuvio.app.features.home.MetaPreview) -> Unit)? = null,
     modifier: Modifier = Modifier,
     logo: String? = null,
     poster: String? = null,
@@ -97,6 +98,7 @@ internal fun PlayerScreen(
             stream = stream,
             sourceFromLinkCache = sourceFromLinkCache,
             sourceAutoSelected = sourceAutoSelected,
+            onOpenMeta = onOpenMeta,
         )
     )
 }

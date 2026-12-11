@@ -541,7 +541,7 @@ internal class NativePlayerController(
         )
         currentVolumeLevel = stateWithVolume.volumeLevel ?: currentVolumeLevel
         controlsState = stateWithVolume
-        val isFullscreen = isDesktopAppFullscreen(SwingUtilities.getWindowAncestor(host))
+        val isFullscreen = stateWithVolume.isFullscreen
         val structureKey = NativeControlsStructureKey(
             state = stateWithVolume.nativeControlsStructureKey(),
             isFullscreen = isFullscreen,
@@ -1503,6 +1503,8 @@ private fun String.toPlayerControlsAction(): PlayerControlsAction? =
         "external" -> PlayerControlsAction.OpenExternalPlayer
         "submitIntro" -> PlayerControlsAction.SubmitIntro
         "videoSettings" -> PlayerControlsAction.VideoSettings
+        "lockToggle" -> PlayerControlsAction.LockToggle
+        "revealLockedOverlay" -> PlayerControlsAction.RevealLockedOverlay
         else -> null
     }
 
@@ -1545,6 +1547,8 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageRea
         append(',')
         appendJsonField("isFullscreen", isFullscreen)
         append(',')
+        appendJsonField("isInAppInlineMode", isInAppInlineMode)
+        append(',')
         appendJsonField("volumeLevel", volumeLevel)
         append(',')
         appendJsonField("subtitlesLabel", subtitlesLabel)
@@ -1584,6 +1588,12 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageRea
         appendJsonField("playbackErrorMessage", playbackErrorMessage)
         append(',')
         appendJsonField("playbackErrorActionLabel", playbackErrorActionLabel)
+        append(',')
+        appendJsonField("canTryNextServer", canTryNextServer)
+        append(',')
+        appendJsonField("playbackErrorNextServerLabel", playbackErrorNextServerLabel)
+        append(',')
+        appendJsonField("playbackErrorRetryLabel", playbackErrorRetryLabel)
         append(',')
         appendJsonField("sourcesPanelTitle", sourcesPanelTitle)
         append(',')
@@ -1783,6 +1793,12 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageRea
         appendJsonField("lockLabel", lockLabel)
         append(',')
         appendJsonField("unlockLabel", unlockLabel)
+        append(',')
+        appendJsonField("tapToUnlockLabel", tapToUnlockLabel)
+        append(',')
+        appendJsonField("isLocked", isLocked)
+        append(',')
+        appendJsonField("lockedOverlayVisible", lockedOverlayVisible)
         append(',')
         appendJsonField("isInPip", DesktopPlayerPictureInPicture.isEnabled)
         append(',')
@@ -2074,6 +2090,8 @@ private fun StringBuilder.appendSourceItemJson(item: PlayerControlSourceItem) {
     appendJsonField("index", item.index)
     append(',')
     appendJsonField("filterId", item.filterId)
+    append(',')
+    appendJsonField("qualityFilterId", item.quality?.let { "quality:$it" }.orEmpty())
     append(',')
     appendJsonField("label", item.label)
     append(',')

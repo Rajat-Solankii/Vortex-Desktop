@@ -149,6 +149,13 @@ internal object NativePlayerBridge {
     external fun shutdownWebView2Warmup()
     external fun setWindowsDisplaySleepInhibited(inhibited: Boolean): Boolean
 
+    external fun prewarmSniffer()
+    external fun sniffMediaUrl(url: String, headerLines: Array<String>, timeoutMs: Long): String
+    external fun createEmbedWebView(hostViewPtr: Long, embedUrl: String, blockedHosts: Array<String>): Long
+    external fun resizeEmbedWebView(embedHandle: Long, width: Int, height: Int)
+    external fun evalEmbedJavaScript(embedHandle: Long, script: String)
+    external fun destroyEmbedWebView(embedHandle: Long)
+
     val controlsPageUrl: String by lazy {
         ensureLoaded()
         controlsPageAssets.url
@@ -170,6 +177,7 @@ internal object NativePlayerBridge {
             }
             if (DesktopHostOs.current == DesktopHostOs.WINDOWS) {
                 runCatching { shutdownWebView2Warmup() }
+                runCatching { prewarmSniffer() }
             }
         }.apply {
             name = "nuvio-native-player-preload"

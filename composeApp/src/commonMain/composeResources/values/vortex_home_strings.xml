@@ -1,0 +1,10 @@
+<resources>
+    <string name="vortex_home_for_you_title">For You</string>
+    <string name="vortex_home_for_you_subtitle">Based on your taste picks</string>
+    <string name="vortex_home_browse_by_genre">Browse by genre</string>
+    <string name="vortex_home_top_10">Top 10</string>
+    <string name="vortex_discover_all_catalogs">All</string>
+    <string name="vortex_discover_all_context">All • Movies, Series &amp; Anime</string>
+    <string name="vortex_home_genre_movies_title">%1$s · Movies</string>
+    <string name="vortex_home_genre_series_title">%1$s · Series</string>
+</resources>

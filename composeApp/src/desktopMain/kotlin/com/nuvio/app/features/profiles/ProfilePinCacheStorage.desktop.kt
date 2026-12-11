@@ -16,5 +16,17 @@ internal actual object ProfilePinCacheStorage {
         store.remove(key(profileIndex))
     }
 
+    actual fun loadSecurityPayload(profileIndex: Int): String? =
+        store.getString(securityKey(profileIndex))
+
+    actual fun saveSecurityPayload(profileIndex: Int, payload: String) {
+        store.putString(securityKey(profileIndex), payload)
+    }
+
+    actual fun removeSecurityPayload(profileIndex: Int) {
+        store.remove(securityKey(profileIndex))
+    }
+
     private fun key(profileIndex: Int): String = "profile_pin_$profileIndex"
+    private fun securityKey(profileIndex: Int): String = "profile_pin_security_$profileIndex"
 }

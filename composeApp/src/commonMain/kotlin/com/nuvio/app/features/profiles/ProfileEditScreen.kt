@@ -1,31 +1,37 @@
 package com.nuvio.app.features.profiles
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -34,6 +40,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -41,20 +49,20 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.ui.NuvioAsyncImage as AsyncImage
-import com.nuvio.app.core.auth.AuthRepository
-import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.ui.NuvioInputField
 import com.nuvio.app.core.ui.NuvioPrimaryButton
 import com.nuvio.app.core.ui.NuvioScreen
 import com.nuvio.app.core.ui.NuvioScreenHeader
 import com.nuvio.app.core.ui.NuvioStatusModal
 import com.nuvio.app.core.ui.NuvioSurfaceCard
-import com.nuvio.app.core.ui.themePalette
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.features.membership.CosmeticEntitlement
 import com.nuvio.app.features.membership.MemberAccessRepository
 import com.nuvio.app.features.membership.ProfileBackgroundRepository
+import com.nuvio.app.features.settings.MemberBrandWordmark
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.*
+import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 
 @Composable
@@ -77,13 +85,19 @@ fun ProfileEditScreen(
     var name by rememberSaveable { mutableStateOf(currentProfile?.name ?: "") }
     var selectedAvatarId by rememberSaveable { mutableStateOf(currentProfile?.avatarId) }
     var avatarUrl by rememberSaveable { mutableStateOf(currentProfile?.avatarUrl.orEmpty()) }
+    var pickedAvatarName by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedBackgroundId by rememberSaveable { mutableStateOf(currentProfile?.profileBackgroundId) }
     var selectedBackgroundUrl by rememberSaveable { mutableStateOf(currentProfile?.profileBackgroundUrl) }
-    var usesPrimaryAddons by rememberSaveable { mutableStateOf(currentProfile?.usesPrimaryAddons ?: false) }
+    var avatarPickerExpanded by rememberSaveable { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showPinSetup by remember { mutableStateOf(false) }
+    var showPinChange by remember { mutableStateOf(false) }
     var showPinClear by remember { mutableStateOf(false) }
+    var showSecurityVerify by remember { mutableStateOf(false) }
+    var verifiedPinForSecurity by remember { mutableStateOf<String?>(null) }
+    var showForgotPin by remember { mutableStateOf(false) }
+    var securityRefresh by remember { mutableIntStateOf(0) }
     val memberAccess by remember {
         MemberAccessRepository.ensureStarted()
         MemberAccessRepository.access
@@ -97,11 +111,6 @@ fun ProfileEditScreen(
     }
     LaunchedEffect(canChooseBackground) {
         if (canChooseBackground) ProfileBackgroundRepository.preloadLandscapeImages()
-    }
-    LaunchedEffect(isNew, avatars, selectedAvatarId, avatarUrl) {
-        if (isNew && avatarUrl.isBlank() && selectedAvatarId == null && avatars.isNotEmpty()) {
-            selectedAvatarId = avatars.first().id
-        }
     }
 
     val customAvatarUrl = remember(avatarUrl) { normalizedAvatarUrl(avatarUrl) }
@@ -127,52 +136,21 @@ fun ProfileEditScreen(
         }
 
         item {
+            ProfileBrandHeaderBanner()
+        }
+
+        item {
             ProfileIdentityCard(
                 name = name,
                 isNew = isNew,
                 profileIndex = currentProfile?.profileIndex,
-                usesPrimaryAddons = usesPrimaryAddons,
                 onNameChange = { name = it },
-                onUsesPrimaryAddonsChange = { usesPrimaryAddons = it },
                 selectedAvatar = visibleAvatarItem,
                 customAvatarUrl = customAvatarUrl,
+                pickedAvatarName = pickedAvatarName,
                 accentColor = previewAccent,
-                hasAvatarChoices = avatars.isNotEmpty(),
+                hasAvatarChoices = true,
             )
-        }
-
-        item {
-            NuvioSurfaceCard {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = stringResource(Res.string.profile_custom_avatar_url),
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = stringResource(Res.string.profile_custom_avatar_url_description),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    NuvioInputField(
-                        value = avatarUrl,
-                        onValueChange = { value ->
-                            avatarUrl = value
-                            if (value.isNotBlank()) {
-                                selectedAvatarId = null
-                            }
-                        },
-                        placeholder = stringResource(Res.string.profile_custom_avatar_url_placeholder),
-                    )
-                    if (avatarUrlIsInvalid) {
-                        Text(
-                            text = stringResource(Res.string.profile_avatar_url_invalid),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                }
-            }
         }
 
         if (canChooseBackground) {
@@ -208,30 +186,82 @@ fun ProfileEditScreen(
         item {
             NuvioSurfaceCard {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Text(
-                        text = stringResource(Res.string.profile_choose_avatar),
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = selectedAvatarItem?.displayName
-                            ?: if (avatars.isEmpty()) {
-                                stringResource(Res.string.profile_loading_avatars)
+                    val chevronRotation by animateFloatAsState(if (avatarPickerExpanded) 180f else 0f)
+                    val expandShape = RoundedCornerShape(12.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(expandShape)
+                            .nuvioFocusBorder(expandShape)
+                            .clickable { avatarPickerExpanded = !avatarPickerExpanded }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(previewAccent.copy(alpha = 0.25f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val thumb = customAvatarUrl ?: visibleAvatarItem?.let(::avatarImageUrl)
+                            if (thumb != null) {
+                                AsyncImage(
+                                    model = thumb,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(44.dp).clip(CircleShape),
+                                    contentScale = ContentScale.Crop,
+                                )
                             } else {
-                                stringResource(Res.string.profile_select_avatar)
+                                Image(
+                                    painter = painterResource(Res.drawable.vortex_logo_mark),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(28.dp),
+                                    contentScale = ContentScale.Fit,
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(Res.string.profile_choose_avatar),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = pickedAvatarName
+                                    ?: visibleAvatarItem?.displayName?.takeIf { it.isNotBlank() }
+                                    ?: if (avatarPickerExpanded) {
+                                        "Pick a character or search for one"
+                                    } else {
+                                        "Click to browse avatars"
+                                    },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = if (avatarPickerExpanded) "Collapse avatars" else "Expand avatars",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.rotate(chevronRotation),
+                        )
+                    }
+                    AnimatedVisibility(
+                        visible = avatarPickerExpanded,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
+                        AvatarGallery(
+                            selectedImageUrl = customAvatarUrl,
+                            onAvatarSelected = { avatar ->
+                                avatarUrl = avatar.imageUrl
+                                pickedAvatarName = avatar.name
+                                selectedAvatarId = null
+                                avatarPickerExpanded = false
                             },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-
-                    AvatarPicker(
-                        avatars = avatars,
-                        selectedAvatarId = selectedAvatarId.takeIf { customAvatarUrl == null },
-                        onAvatarSelected = { avatar ->
-                            avatarUrl = ""
-                            selectedAvatarId = avatar.id
-                        },
-                    )
+                        )
+                    }
                 }
             }
         }
@@ -255,6 +285,34 @@ fun ProfileEditScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         if (currentProfile?.pinEnabled == true) {
+                            val securityQuestion = remember(
+                                currentProfile.profileIndex,
+                                currentProfile.pinEnabled,
+                                securityRefresh,
+                            ) {
+                                ProfileRepository.pinSecurityQuestion(currentProfile.profileIndex)
+                            }
+                            Text(
+                                text = if (securityQuestion != null) {
+                                    "Security question: $securityQuestion"
+                                } else {
+                                    "No security question set. Add one so you can reset the PIN if you forget it."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (securityQuestion != null) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                },
+                            )
+                            NuvioPrimaryButton(
+                                text = "Change PIN",
+                                onClick = { showPinChange = true },
+                            )
+                            NuvioPrimaryButton(
+                                text = if (securityQuestion != null) "Change security question" else "Add security question",
+                                onClick = { showSecurityVerify = true },
+                            )
                             NuvioPrimaryButton(
                                 text = stringResource(Res.string.profile_remove_pin_lock),
                                 onClick = { showPinClear = true },
@@ -291,7 +349,7 @@ fun ProfileEditScreen(
                                 avatarColorHex = avatarColorHex,
                                 avatarId = if (customAvatarUrl == null) selectedAvatarId else null,
                                 avatarUrl = customAvatarUrl,
-                                usesPrimaryAddons = usesPrimaryAddons,
+                                usesPrimaryAddons = currentProfile?.usesPrimaryAddons ?: false,
                             )
                         } else {
                             ProfileRepository.updateProfile(
@@ -302,7 +360,7 @@ fun ProfileEditScreen(
                                 avatarUrl = customAvatarUrl,
                                 profileBackgroundId = selectedBackgroundId,
                                 profileBackgroundUrl = selectedBackgroundUrl,
-                                usesPrimaryAddons = usesPrimaryAddons,
+                                usesPrimaryAddons = currentProfile.usesPrimaryAddons,
                             )
                         }
                         isSaving = false
@@ -319,7 +377,8 @@ fun ProfileEditScreen(
                     onClick = { showDeleteConfirm = true },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp),
+                        .height(52.dp)
+                        .nuvioFocusBorder(RoundedCornerShape(16.dp)),
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
@@ -356,14 +415,62 @@ fun ProfileEditScreen(
         onDismiss = { showDeleteConfirm = false },
     )
 
-    if (showPinSetup && currentProfile != null) {
+    if ((showPinSetup || showPinChange) && currentProfile != null) {
         PinSetupDialog(
             profileIndex = currentProfile.profileIndex,
             hasExistingPin = currentProfile.pinEnabled,
             onDone = {
                 showPinSetup = false
+                showPinChange = false
+                securityRefresh++
             },
-            onDismiss = { showPinSetup = false },
+            onDismiss = {
+                showPinSetup = false
+                showPinChange = false
+            },
+        )
+    }
+
+    if (showSecurityVerify && currentProfile != null) {
+        val verifiedPin = verifiedPinForSecurity
+        if (verifiedPin == null) {
+            PinEntryDialog(
+                title = stringResource(Res.string.profile_enter_current_pin),
+                profileName = "Confirm it's you to change the security question",
+                onVerify = { pin -> ProfileRepository.verifyPin(currentProfile.profileIndex, pin) },
+                onVerified = { pin -> verifiedPinForSecurity = pin },
+                onForgotPin = {
+                    showSecurityVerify = false
+                    showForgotPin = true
+                },
+                onDismiss = { showSecurityVerify = false },
+            )
+        } else {
+            PinSecurityQuestionDialog(
+                profileIndex = currentProfile.profileIndex,
+                pin = verifiedPin,
+                allowSkip = false,
+                onSaved = {
+                    verifiedPinForSecurity = null
+                    showSecurityVerify = false
+                    securityRefresh++
+                },
+                onDismiss = {
+                    verifiedPinForSecurity = null
+                    showSecurityVerify = false
+                },
+            )
+        }
+    }
+
+    if (showForgotPin && currentProfile != null) {
+        ForgotPinDialog(
+            profile = currentProfile,
+            onDismiss = { showForgotPin = false },
+            onReset = {
+                showForgotPin = false
+                securityRefresh++
+            },
         )
     }
 
@@ -373,6 +480,11 @@ fun ProfileEditScreen(
             onVerify = { pin -> ProfileRepository.clearPin(currentProfile.profileIndex, pin) },
             onVerified = {
                 showPinClear = false
+                securityRefresh++
+            },
+            onForgotPin = {
+                showPinClear = false
+                showForgotPin = true
             },
             onDismiss = {
                 showPinClear = false
@@ -382,15 +494,50 @@ fun ProfileEditScreen(
 }
 
 @Composable
+private fun ProfileBrandHeaderBanner() {
+    val shape = RoundedCornerShape(22.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xFF1D162B).copy(alpha = 0.72f),
+                        Color(0xFF121218).copy(alpha = 0.82f),
+                    ),
+                ),
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        Color(0xFFF59E0B).copy(alpha = 0.34f),
+                        Color(0xFF9333EA).copy(alpha = 0.40f),
+                        Color.White.copy(alpha = 0.14f),
+                    ),
+                ),
+                shape = shape,
+            )
+            .padding(vertical = 18.dp, horizontal = 20.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        MemberBrandWordmark(
+            height = 38.dp,
+            contentDescription = stringResource(Res.string.app_brand_name),
+        )
+    }
+}
+
+@Composable
 private fun ProfileIdentityCard(
     name: String,
     isNew: Boolean,
     profileIndex: Int?,
-    usesPrimaryAddons: Boolean,
     onNameChange: (String) -> Unit,
-    onUsesPrimaryAddonsChange: (Boolean) -> Unit,
     selectedAvatar: AvatarCatalogItem?,
     customAvatarUrl: String?,
+    pickedAvatarName: String?,
     accentColor: Color,
     hasAvatarChoices: Boolean,
 ) {
@@ -445,11 +592,11 @@ private fun ProfileIdentityCard(
                             fontWeight = FontWeight.Bold,
                         )
                     } else {
-                        Icon(
-                            imageVector = Icons.Rounded.Person,
-                            contentDescription = null,
-                            tint = accentColor,
-                            modifier = Modifier.size(40.dp),
+                        Image(
+                            painter = painterResource(Res.drawable.vortex_logo_mark),
+                            contentDescription = stringResource(Res.string.app_brand_name),
+                            modifier = Modifier.size(56.dp),
+                            contentScale = ContentScale.Fit,
                         )
                     }
                 }
@@ -468,24 +615,21 @@ private fun ProfileIdentityCard(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = listOf(
-                            if (isNew) {
-                                stringResource(Res.string.profile_new)
-                            } else {
-                                profileIndex?.let { stringResource(Res.string.profile_label_number, it) }
-                                    ?: stringResource(Res.string.profile_unnamed)
-                            },
-                            if (usesPrimaryAddons) {
-                                stringResource(Res.string.profile_primary_addons_on)
-                            } else {
-                                stringResource(Res.string.profile_primary_addons_off)
-                            },
-                        ).joinToString("  |  "),
+                        text = if (isNew) {
+                            stringResource(Res.string.profile_new)
+                        } else {
+                            profileIndex?.let { stringResource(Res.string.profile_label_number, it) }
+                                ?: stringResource(Res.string.profile_unnamed)
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
                         text = when {
+                            customAvatarUrl != null && pickedAvatarName != null -> stringResource(
+                                Res.string.profile_avatar_selected,
+                                pickedAvatarName,
+                            )
                             customAvatarUrl != null -> stringResource(Res.string.profile_custom_avatar_selected)
                             selectedAvatar != null -> stringResource(
                                 Res.string.profile_avatar_selected,
@@ -505,95 +649,6 @@ private fun ProfileIdentityCard(
                 onValueChange = onNameChange,
                 placeholder = stringResource(Res.string.profile_name_placeholder),
             )
-
-            ProfileOptionRow(
-                title = stringResource(Res.string.profile_use_primary_addons),
-                description = stringResource(Res.string.profile_use_primary_addons_description),
-                checked = usesPrimaryAddons,
-                onCheckedChange = onUsesPrimaryAddonsChange,
-            )
         }
-    }
-}
-
-
-@Composable
-private fun ProfileOptionRow(
-    title: String,
-    description: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                fontWeight = FontWeight.Medium,
-            )
-            Text(
-                text = description,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Spacer(modifier = Modifier.width(12.dp))
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                checkedTrackColor = MaterialTheme.colorScheme.primary,
-                uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                uncheckedTrackColor = MaterialTheme.colorScheme.outlineVariant,
-            ),
-        )
-    }
-}
-
-@Composable
-fun PinSetupDialog(
-    profileIndex: Int,
-    hasExistingPin: Boolean,
-    onDone: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var step by remember { mutableStateOf(if (hasExistingPin) "current" else "new") }
-    var currentPin by remember { mutableStateOf("") }
-    val scope = rememberCoroutineScope()
-
-    when (step) {
-        "current" -> PinEntryDialog(
-            profileName = stringResource(Res.string.profile_enter_current_pin),
-            onVerify = { pin -> ProfileRepository.verifyPin(profileIndex, pin) },
-            onVerified = { pin ->
-                currentPin = pin
-                step = "new"
-            },
-            onDismiss = onDismiss,
-        )
-
-        "new" -> PinEntryDialog(
-            profileName = stringResource(Res.string.profile_enter_new_pin),
-            onVerify = { pin ->
-                ProfileRepository.setPin(
-                    profileIndex = profileIndex,
-                    pin = pin,
-                    currentPin = currentPin.ifEmpty { null },
-                )
-            },
-            onVerified = {
-                onDone()
-            },
-            onDismiss = onDismiss,
-        )
     }
 }

@@ -6,6 +6,7 @@ import com.nuvio.app.features.addons.fetchAddonResponseText
 import com.nuvio.app.features.home.HomeCatalogParser
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.stableKey
+import com.nuvio.app.isDesktop
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +14,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 const val CATALOG_PAGE_SIZE = 100
 private const val DUPLICATE_CATALOG_PAGE_ADVANCE_LIMIT = 3
@@ -45,12 +47,13 @@ private suspend fun deduplicatedHttpGetText(
             inflightRequests[requestKey] = created
             inflightRequestScope.launch {
                 try {
-                    created.complete(
-                        fetchAddonResponseText(
-                            url = url,
-                            forceRefresh = forceRefresh,
-                        ),
-                    )
+                    val fetch = suspend { fetchAddonResponseText(url, forceRefresh) }
+                    val payload = if (isDesktop) {
+                        withTimeoutOrNull(8_000) { fetch() } ?: error("Catalog request timed out")
+                    } else {
+                        fetch()
+                    }
+                    created.complete(payload)
                 } catch (error: Throwable) {
                     created.completeExceptionally(error)
                 } finally {

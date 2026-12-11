@@ -37,6 +37,7 @@ import com.nuvio.app.core.ui.NuvioScreenHeader
 import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.core.ui.nuvioPlatformExtraTopPadding
 import com.nuvio.app.core.ui.withVerticalBar
+import com.nuvio.app.isDesktop
 import com.nuvio.app.features.home.components.HomeEmptyStateCard
 import com.nuvio.app.navigation.nativeNavigationBarVisible
 import nuvio.composeapp.generated.resources.Res
@@ -58,6 +59,11 @@ fun CalendarScreen(
         CalendarRepository.ensureSourcesLoaded()
         CalendarRepository.uiState
     }.collectAsStateWithLifecycle()
+    if (isDesktop) {
+        LaunchedEffect(Unit) { CalendarRepository.refreshOnTargetChanges() }
+        DesktopCalendarScreen(followed = state, onBack = onBack, onOpenSeries = onOpenSeries)
+        return
+    }
     var viewMode by remember { mutableStateOf(CalendarRepository.viewMode()) }
     var monthIndex by rememberSaveable { mutableIntStateOf(CalendarMonth.of(state.today).index) }
     var selectedDay by rememberSaveable { mutableLongStateOf(state.today) }
@@ -133,6 +139,7 @@ fun CalendarScreen(
 internal fun CalendarPage(
     state: CalendarUiState,
     header: @Composable () -> Unit,
+    showEmptyContent: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val tokens = MaterialTheme.nuvio
@@ -158,7 +165,7 @@ internal fun CalendarPage(
             ) {
                 NuvioLoadingIndicator()
             }
-            state.daysByDate.isEmpty() -> CalendarEmptyState(
+            state.daysByDate.isEmpty() && !showEmptyContent -> CalendarEmptyState(
                 modifier = Modifier.padding(start = horizontal, top = 12.dp, end = horizontal),
             )
             else -> content()

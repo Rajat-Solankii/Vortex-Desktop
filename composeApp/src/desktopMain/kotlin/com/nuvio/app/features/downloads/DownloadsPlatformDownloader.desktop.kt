@@ -49,6 +49,18 @@ internal actual object DownloadsPlatformDownloader {
 
         scope.launch {
             val destination = File(downloadsDir, request.destinationFileName)
+            if (request.item.isHls) {
+                try {
+                    val size = saveDesktopHlsDownload(request, destination, onProgress)
+                    onSuccess(destination.toURI().toString(), size)
+                } catch (error: CancellationException) {
+                    onPaused()
+                    throw error
+                } catch (error: IOException) {
+                    onFailure(error.message ?: "HLS download failed")
+                }
+                return@launch
+            }
             val tempFile = File(downloadsDir, "${request.destinationFileName}.part")
 
             // Dropped connections are retried in place (resuming from the .part file) with backoff.

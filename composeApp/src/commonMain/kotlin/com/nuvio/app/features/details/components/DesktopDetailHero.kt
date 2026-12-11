@@ -44,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
@@ -151,7 +152,7 @@ fun DesktopDetailBackdrop(
                 1.00f to Color.Transparent,
             ),
         )
-        val imageUrl = meta.background ?: meta.poster
+        val imageUrl = meta.background ?: meta.poster?.takeUnless { meta.id.startsWith("anilist:") }
         if (imageUrl != null) {
             AsyncImage(
                 model = originalTmdbImageUrl(imageUrl),
@@ -227,6 +228,7 @@ fun DesktopDetailHero(
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val space = NuvioTokens.Space
+    val animePoster = meta.poster?.takeIf { meta.id.startsWith("anilist:") }
     val trailerAlpha by animateFloatAsState(
         targetValue = if (heroTrailerReady) 1f else 0f,
         animationSpec = tween(durationMillis = NuvioTokens.Motion.sheetEnterMillis),
@@ -243,20 +245,31 @@ fun DesktopDetailHero(
                 val placeable = measurable.measure(constraints)
                 layout(placeable.width, placeable.height + stretch) { placeable.place(0, stretch) }
             }
-            .heightIn(min = 660.dp)
+            .heightIn(min = if (animePoster != null) 420.dp else 660.dp)
             .onSizeChanged { onHeightChanged(it.height) },
     ) {
         val actionHorizontalInset = fullscreenActionHorizontalInsetForWidth(maxWidth.value)
         val pageHorizontalPadding = desktopPageHorizontalPaddingForWidth(maxWidth.value)
+        if (animePoster != null && !heroTrailerReady) {
+            AsyncImage(
+                model = animePoster,
+                contentDescription = meta.name,
+                modifier = Modifier.align(Alignment.BottomEnd)
+                    .padding(end = pageHorizontalPadding, bottom = space.s24)
+                    .size(width = 145.dp, height = 218.dp)
+                    .clip(RoundedCornerShape(NuvioTokens.Radius.sm)),
+                contentScale = ContentScale.Fit,
+            )
+        }
 
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .widthIn(max = 760.dp)
+                .widthIn(max = if (animePoster != null) minOf(680.dp, maxWidth - 220.dp) else 760.dp)
                 .padding(
                     start = pageHorizontalPadding,
                     end = space.s32,
-                    bottom = space.s40,
+                    bottom = if (animePoster != null) space.s24 else space.s40,
                 ),
         ) {
             if (logoUrl != null && !logoLoadError) {

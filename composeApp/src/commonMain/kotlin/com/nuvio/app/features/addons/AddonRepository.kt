@@ -10,6 +10,7 @@ import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Order
 import io.github.jan.supabase.postgrest.rpc
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -77,7 +78,11 @@ object AddonRepository {
         currentProfileId = effectiveProfileId
         log.d { "initialize() — loading local addons for profile $currentProfileId" }
 
-        val storedUrls = dedupeManifestUrls(AddonStorage.loadInstalledAddonUrls(currentProfileId))
+        val savedUrls = AddonStorage.loadInstalledAddonUrls(currentProfileId)
+        val defaultUrls = if (com.nuvio.app.isDesktop) listOf(VORTEX_CINEMETA, VORTEX_ANIME, VORTEX_PLAYBACK) else emptyList()
+        val optionalUrls = listOfNotNull(PenguPlaySource.snapshot().activeManifestUrl)
+        val defaultAddons = defaultUrls.filterNot { it in savedUrls }
+        val storedUrls = dedupeManifestUrls(defaultAddons + savedUrls + optionalUrls)
         val enabledByUrl = loadLocalEnabledStates()
         log.d { "initialize() — local addon count: ${storedUrls.size}" }
         if (storedUrls.isEmpty()) return
@@ -85,9 +90,11 @@ object AddonRepository {
         val existingByUrl = _uiState.value.addons.associateBy(ManagedAddon::manifestUrl)
         _uiState.value = AddonsUiState(
             addons = storedUrls.map { manifestUrl ->
+                val isPengu = manifestUrl in optionalUrls
                 existingByUrl[manifestUrl].toPendingAddon(
                     manifestUrl = manifestUrl,
-                    enabled = enabledByUrl[manifestUrl],
+                    userSetName = if (isPengu) PenguPlaySource.NAME else null,
+                    enabled = if (isPengu) true else enabledByUrl[manifestUrl],
                 )
             },
         )
@@ -99,6 +106,39 @@ object AddonRepository {
                 refreshAddon(manifestUrl)
             }
         }
+    }
+
+    /** Re-reads optional sources configured in Settings -> Sources (e.g. PenguPlay) and updates active addons. */
+    fun reloadOptionalSources() {
+        if (!initialized) return
+        val activePenguUrl = PenguPlaySource.snapshot().activeManifestUrl
+        val previous = _uiState.value.addons
+        val withoutOldPengu = previous.filterNot { addon ->
+            isPenguPlayAddonUrl(addon.manifestUrl) && addon.manifestUrl != activePenguUrl
+        }
+        val nextAddons = if (activePenguUrl != null && withoutOldPengu.none { it.manifestUrl == activePenguUrl }) {
+            withoutOldPengu + previous.firstOrNull { it.manifestUrl == activePenguUrl }
+                .toPendingAddon(
+                    manifestUrl = activePenguUrl,
+                    userSetName = PenguPlaySource.NAME,
+                    enabled = true,
+                )
+        } else {
+            withoutOldPengu.map { addon ->
+                if (addon.manifestUrl == activePenguUrl && !addon.enabled) addon.copy(enabled = true) else addon
+            }
+        }
+        _uiState.value = _uiState.value.copy(addons = nextAddons)
+        nextAddons.forEach { addon ->
+            if (addon.enabled && addon.manifest == null && !addon.isRefreshing) {
+                refreshAddon(addon.manifestUrl)
+            }
+        }
+    }
+
+    private fun isPenguPlayAddonUrl(url: String): Boolean {
+        val host = url.substringAfter("://").substringBefore('/').substringBefore('?').lowercase()
+        return host == PenguPlaySource.HOST || host.endsWith(".${PenguPlaySource.HOST}")
     }
 
     fun onProfileChanged(profileId: Int) {
@@ -139,7 +179,10 @@ object AddonRepository {
                 }
             }
 
-            val urls = rowsByUrl.keys.toList()
+            val serverUrls = rowsByUrl.keys.toList()
+            val defaultUrls = if (com.nuvio.app.isDesktop) listOf(VORTEX_CINEMETA, VORTEX_ANIME, VORTEX_PLAYBACK) else emptyList()
+            val optionalUrls = listOfNotNull(PenguPlaySource.snapshot().activeManifestUrl)
+            val urls = dedupeManifestUrls(defaultUrls.filterNot { it in serverUrls } + serverUrls + optionalUrls)
             log.i { "pullFromServer() — server returned ${rows.size} addons" }
             urls.forEachIndexed { i, u -> log.d { "  server[$i]: $u" } }
 
@@ -147,10 +190,11 @@ object AddonRepository {
             _uiState.value = AddonsUiState(
                 addons = urls.map { url ->
                     val row = rowsByUrl[url]
+                    val isPengu = url in optionalUrls
                     existingByUrl[url].toPendingAddon(
                         manifestUrl = url,
-                        userSetName = row?.name?.takeIf { it.isNotBlank() },
-                        enabled = row?.enabled,
+                        userSetName = if (isPengu) PenguPlaySource.NAME else row?.name?.takeIf { it.isNotBlank() },
+                        enabled = if (isPengu) true else row?.enabled,
                     )
                 },
             )
@@ -175,6 +219,26 @@ object AddonRepository {
             state.addons.isEmpty() ||
                 state.addons.any { it.manifest != null } ||
                 state.addons.none { it.isRefreshing }
+        }
+    }
+
+    /** Retries any enabled addon whose manifest failed or has not yet loaded (e.g. optional PenguPlay). */
+    fun retryMissingEnabledManifests() {
+        _uiState.value.addons.forEach { addon ->
+            if (addon.enabled && addon.manifest == null && !addon.isRefreshing) {
+                refreshAddon(addon.manifestUrl)
+            }
+        }
+    }
+
+    /** Waits up to [timeoutMs] for in-flight manifests of enabled optional/user addons to settle. */
+    suspend fun awaitPendingEnabledManifests(timeoutMs: Long = 5_000L) {
+        retryMissingEnabledManifests()
+        if (_uiState.value.addons.none { it.enabled && it.manifest == null && it.isRefreshing }) return
+        kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+            uiState.first { state ->
+                state.addons.none { it.enabled && it.manifest == null && it.isRefreshing }
+            }
         }
     }
 
@@ -331,10 +395,8 @@ object AddonRepository {
             val job = context.job
             markRefreshing(manifestUrl, job)
             val result = runCatching {
-                val payload = fetchAddonResponseText(
-                    url = manifestUrl,
-                    forceRefresh = forceRefresh,
-                )
+                val fetch = suspend { fetchAddonResponseText(manifestUrl, forceRefresh) }
+                val payload = if (com.nuvio.app.isDesktop) withTimeout(20_000) { fetch() } else fetch()
                 AddonManifestParser.parse(
                     manifestUrl = manifestUrl,
                     payload = payload,
@@ -438,7 +500,7 @@ object AddonRepository {
     }
 
     private fun persist() {
-        val addons = _uiState.value.addons
+        val addons = _uiState.value.addons.filterNot { isPenguPlayAddonUrl(it.manifestUrl) }
         AddonStorage.saveInstalledAddonUrls(
             currentProfileId,
             dedupeManifestUrls(addons.map { it.manifestUrl }),

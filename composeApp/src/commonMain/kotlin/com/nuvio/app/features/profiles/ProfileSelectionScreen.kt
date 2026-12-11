@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -87,6 +88,7 @@ fun ProfileSelectionScreen(
     val profileState by ProfileRepository.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var pinDialogProfile by remember { mutableStateOf<NuvioProfile?>(null) }
+    var forgotPinProfile by remember { mutableStateOf<NuvioProfile?>(null) }
     var isEditMode by remember { mutableStateOf(false) }
     var hoveredProfileIndex by remember { mutableStateOf<Int?>(null) }
 
@@ -184,8 +186,15 @@ fun ProfileSelectionScreen(
 
             Spacer(modifier = Modifier.height(if (isTabletLayout) 22.dp else 18.dp))
 
+            val profiles = profileState.profiles
+            val isEmptyOnboarding = profiles.isEmpty()
+
             Text(
-                text = stringResource(Res.string.profile_who_is_watching),
+                text = if (isEmptyOnboarding) {
+                    stringResource(Res.string.profile_create_profile)
+                } else {
+                    stringResource(Res.string.profile_who_is_watching)
+                },
                 style = MaterialTheme.typography.headlineLarge.copy(
                     fontSize = 30.sp,
                     letterSpacing = 0.sp,
@@ -198,122 +207,156 @@ fun ProfileSelectionScreen(
                 },
             )
 
-            Spacer(modifier = Modifier.height(if (isTabletLayout) 28.dp else 48.dp))
+            if (isEmptyOnboarding) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = stringResource(Res.string.profile_create_onboarding_subtitle),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.graphicsLayer {
+                        alpha = titleAlpha.value
+                        translationY = titleOffset.value
+                    },
+                )
+            }
 
-            val profiles = profileState.profiles
-            val items = profiles.size + if (isEditMode && profiles.size < MAX_PROFILES) 1 else 0
+            Spacer(modifier = Modifier.height(if (isTabletLayout) 28.dp else 44.dp))
 
-            if (isTabletLayout) {
-                Box(
+            if (isEmptyOnboarding) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(24.dp),
                     modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.Center,
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    AddProfileCard(
+                        animDelay = 0,
+                        enabled = interactionEnabled,
+                        label = stringResource(Res.string.profile_create_profile),
+                        onClick = onAddProfile,
+                    )
+                    com.nuvio.app.core.ui.NuvioPrimaryButton(
+                        text = stringResource(Res.string.profile_create_profile),
+                        enabled = interactionEnabled,
+                        modifier = Modifier.widthIn(max = 260.dp),
+                        onClick = onAddProfile,
+                    )
+                }
+            } else {
+                val items = profiles.size + if (isEditMode && profiles.size < MAX_PROFILES) 1 else 0
+
+                if (isTabletLayout) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        for (currentIndex in 0 until items) {
-                            if (currentIndex < profiles.size) {
-                                val profile = profiles[currentIndex]
-                                ProfileAvatarCard(
-                                    profile = profile,
-                                    isEditMode = isEditMode,
-                                    animDelay = currentIndex * 80,
-                                    enabled = interactionEnabled,
-                                    onHoverChange = { isHovered -> updateHoveredProfile(profile, isHovered) },
-                                    onClick = {
-                                        onProfileClick(profile)
-                                    },
-                                )
-                            } else {
-                                AddProfileCard(
-                                    animDelay = currentIndex * 80,
-                                    enabled = interactionEnabled,
-                                    onClick = onAddProfile,
-                                )
+                        Row(
+                            modifier = Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(20.dp),
+                        ) {
+                            for (currentIndex in 0 until items) {
+                                if (currentIndex < profiles.size) {
+                                    val profile = profiles[currentIndex]
+                                    ProfileAvatarCard(
+                                        profile = profile,
+                                        isEditMode = isEditMode,
+                                        animDelay = currentIndex * 80,
+                                        enabled = interactionEnabled,
+                                        onHoverChange = { isHovered -> updateHoveredProfile(profile, isHovered) },
+                                        onClick = {
+                                            onProfileClick(profile)
+                                        },
+                                    )
+                                } else {
+                                    AddProfileCard(
+                                        animDelay = currentIndex * 80,
+                                        enabled = interactionEnabled,
+                                        onClick = onAddProfile,
+                                    )
+                                }
                             }
                         }
                     }
-                }
-            } else {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    var index = 0
-                    while (index < items) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            for (col in 0..1) {
-                                if (index < items) {
-                                    val currentIndex = index
-                                    if (currentIndex < profiles.size) {
-                                        val profile = profiles[currentIndex]
-                                        ProfileAvatarCard(
-                                            profile = profile,
-                                            isEditMode = isEditMode,
-                                            animDelay = currentIndex * 80,
-                                            enabled = interactionEnabled,
-                                            onHoverChange = { isHovered -> updateHoveredProfile(profile, isHovered) },
-                                            onClick = {
-                                                onProfileClick(profile)
-                                            },
-                                        )
+                } else {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        var index = 0
+                        while (index < items) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                for (col in 0..1) {
+                                    if (index < items) {
+                                        val currentIndex = index
+                                        if (currentIndex < profiles.size) {
+                                            val profile = profiles[currentIndex]
+                                            ProfileAvatarCard(
+                                                profile = profile,
+                                                isEditMode = isEditMode,
+                                                animDelay = currentIndex * 80,
+                                                enabled = interactionEnabled,
+                                                onHoverChange = { isHovered -> updateHoveredProfile(profile, isHovered) },
+                                                onClick = {
+                                                    onProfileClick(profile)
+                                                },
+                                            )
+                                        } else {
+                                            AddProfileCard(
+                                                animDelay = currentIndex * 80,
+                                                enabled = interactionEnabled,
+                                                onClick = onAddProfile,
+                                            )
+                                        }
+                                        index++
                                     } else {
-                                        AddProfileCard(
-                                            animDelay = currentIndex * 80,
-                                            enabled = interactionEnabled,
-                                            onClick = onAddProfile,
-                                        )
-                                    }
-                                    index++
-                                } else {
-                                    if (profiles.isNotEmpty()) {
-                                        Spacer(modifier = Modifier.width(150.dp))
+                                        if (profiles.isNotEmpty()) {
+                                            Spacer(modifier = Modifier.width(150.dp))
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            Spacer(modifier = Modifier.height(if (isTabletLayout) 28.dp else 48.dp))
+                Spacer(modifier = Modifier.height(if (isTabletLayout) 28.dp else 48.dp))
 
-            Box(
-                modifier = Modifier
-                    .graphicsLayer { alpha = manageAlpha.value }
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(
-                        if (isEditMode) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
-                        else Color.Transparent,
+                Box(
+                    modifier = Modifier
+                        .graphicsLayer { alpha = manageAlpha.value }
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(
+                            if (isEditMode) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+                            else Color.White.copy(alpha = 0.08f),
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = if (isEditMode) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                            else Color.White.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(24.dp),
+                        )
+                        .nuvioFocusBorder(RoundedCornerShape(24.dp))
+                        .clickable(enabled = interactionEnabled) { isEditMode = !isEditMode }
+                        .padding(horizontal = 24.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = if (isEditMode) {
+                            stringResource(Res.string.action_done)
+                        } else {
+                            stringResource(Res.string.profile_manage_profiles)
+                        },
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = if (isEditMode) MaterialTheme.colorScheme.primary
+                        else Color.White.copy(alpha = 0.9f),
+                        fontWeight = FontWeight.SemiBold,
                     )
-                    .border(
-                        width = 1.dp,
-                        color = if (isEditMode) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f),
-                        shape = RoundedCornerShape(24.dp),
-                    )
-                    .nuvioFocusBorder(RoundedCornerShape(24.dp))
-                    .clickable(enabled = interactionEnabled) { isEditMode = !isEditMode }
-                    .padding(horizontal = 24.dp, vertical = 10.dp),
-            ) {
-                Text(
-                    text = if (isEditMode) {
-                        stringResource(Res.string.action_done)
-                    } else {
-                        stringResource(Res.string.profile_manage_profiles)
-                    },
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = if (isEditMode) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                }
             }
 
             Spacer(modifier = Modifier.height(if (isTabletLayout) 0.dp else 32.dp))
@@ -342,7 +385,19 @@ fun ProfileSelectionScreen(
                     onProfileSelected(profile)
                 }
             },
+            onForgotPin = {
+                pinDialogProfile = null
+                forgotPinProfile = profile
+            },
             onDismiss = { pinDialogProfile = null },
+        )
+    }
+
+    forgotPinProfile?.let { profile ->
+        ForgotPinDialog(
+            profile = profile,
+            onDismiss = { forgotPinProfile = null },
+            onReset = { forgotPinProfile = null },
         )
     }
 }
@@ -542,6 +597,7 @@ private fun ProfileAvatarCard(
 private fun AddProfileCard(
     animDelay: Int,
     enabled: Boolean,
+    label: String = stringResource(Res.string.compose_profile_add_profile),
     onClick: () -> Unit,
 ) {
     val animAlpha = remember { Animatable(0f) }
@@ -609,7 +665,7 @@ private fun AddProfileCard(
         Spacer(modifier = Modifier.height(12.dp))
 
         Text(
-            text = stringResource(Res.string.compose_profile_add_profile),
+            text = label,
             style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontWeight = FontWeight.SemiBold,

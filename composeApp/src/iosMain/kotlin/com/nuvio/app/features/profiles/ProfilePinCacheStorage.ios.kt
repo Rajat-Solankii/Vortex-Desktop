@@ -14,5 +14,17 @@ actual object ProfilePinCacheStorage {
         NSUserDefaults.standardUserDefaults.removeObjectForKey(payloadKey(profileIndex))
     }
 
+    actual fun loadSecurityPayload(profileIndex: Int): String? =
+        NSUserDefaults.standardUserDefaults.stringForKey(securityKey(profileIndex))
+
+    actual fun saveSecurityPayload(profileIndex: Int, payload: String) {
+        NSUserDefaults.standardUserDefaults.setObject(payload, forKey = securityKey(profileIndex))
+    }
+
+    actual fun removeSecurityPayload(profileIndex: Int) {
+        NSUserDefaults.standardUserDefaults.removeObjectForKey(securityKey(profileIndex))
+    }
+
     private fun payloadKey(profileIndex: Int): String = "profile_pin_cache_$profileIndex"
+    private fun securityKey(profileIndex: Int): String = "profile_pin_security_$profileIndex"
 }

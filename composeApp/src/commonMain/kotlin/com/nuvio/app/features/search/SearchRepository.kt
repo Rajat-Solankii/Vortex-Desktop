@@ -24,6 +24,8 @@ import com.nuvio.app.features.home.HomeCatalogSettingsRepository
 import com.nuvio.app.features.home.HomeCatalogSection
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.filterReleasedItems
+import com.nuvio.app.features.home.stableKey
+import com.nuvio.app.features.taste.TmdbGenres
 import com.nuvio.app.core.poster.withCustomPosterUrls
 import com.nuvio.app.features.watchprogress.CurrentDateProvider
 import kotlinx.coroutines.CancellationException
@@ -31,7 +33,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,6 +51,57 @@ internal fun <T> canReuseRequestState(
     cachedRequestKey: T?,
 ): Boolean = !forceRefresh && requestKey == cachedRequestKey
 
+internal fun buildCombinedDiscoverCatalogOption(
+    sources: List<DiscoverCatalogOption>,
+): DiscoverCatalogOption {
+    val addonSources = sources
+        .filter { it.server == null }
+        .groupBy { it.manifestUrl to it.browseType }
+        .values
+        .map { group ->
+            group.firstOrNull { it.catalogId == "top" || it.catalogId == "vortex.anime" } ?: group.first()
+        }
+    val serverSources = sources.filter { it.server != null }
+    val combined = (addonSources + serverSources).sortedWith(
+        compareBy<DiscoverCatalogOption> { it.browseType.typeSortKey() }
+            .thenBy { it.catalogName },
+    )
+    return DiscoverCatalogOption(
+        key = ALL_DISCOVER_CATALOG_KEY,
+        addonName = "All",
+        manifestUrl = "",
+        type = "all",
+        catalogId = "all",
+        catalogName = "All",
+        genreOptions = sources.flatMap { it.genreOptions }.distinct(),
+        genreRequired = false,
+        supportsPagination = combined.any { it.supportsPagination },
+        isAllCombined = true,
+        combinedSources = combined,
+    )
+}
+
+internal fun roundRobinDiscoverItems(lists: List<List<MetaPreview>>): List<MetaPreview> {
+    val iterators = lists.filter { it.isNotEmpty() }.map { it.iterator() }
+    if (iterators.isEmpty()) return emptyList()
+    val seen = mutableSetOf<String>()
+    return buildList {
+        var hasMore = true
+        while (hasMore) {
+            hasMore = false
+            iterators.forEach { iterator ->
+                if (iterator.hasNext()) {
+                    val item = iterator.next()
+                    if (seen.add(item.stableKey())) {
+                        add(item)
+                    }
+                    hasMore = true
+                }
+            }
+        }
+    }
+}
+
 internal fun resolveDiscoverCatalog(
     sources: List<DiscoverCatalogOption>,
     preferredCatalogKey: String?,
@@ -59,6 +115,7 @@ private data class DiscoverRequestKey(
     val sources: List<DiscoverCatalogOption>,
     val hideUnreleasedContent: Boolean,
     val hasPendingAddonManifests: Boolean,
+    val browseType: String?,
 )
 
 object SearchRepository {
@@ -79,6 +136,7 @@ object SearchRepository {
         query: String,
         addons: List<ManagedAddon>,
         forceRefresh: Boolean = false,
+        browseType: String? = null,
     ) {
         val normalizedQuery = query.trim()
         if (normalizedQuery.isBlank()) {
@@ -90,7 +148,9 @@ object SearchRepository {
         val hasPendingAddonManifests = enabledAddons.hasPendingEnabledManifests()
         val addonManifestErrorMessage = enabledAddons.firstEnabledManifestError()
         val activeAddons = enabledAddons.filter { it.manifest != null }
-        val serverSearches = ServerCatalog.searchTargets()
+        val serverSearches = ServerCatalog.searchTargets().filter {
+            browseType == null || it.kind.contentType == browseType
+        }
         if (activeAddons.isEmpty() && serverSearches.isEmpty()) {
             activeJob?.cancel()
             lastRequestKey = null
@@ -109,7 +169,10 @@ object SearchRepository {
         val requests = buildSearchRequests(
             addons = activeAddons,
             query = normalizedQuery,
-        )
+        ).filter { request ->
+            val type = if (request.addon.manifestUrl == com.nuvio.app.features.addons.VORTEX_ANIME) "anime" else request.type
+            browseType == null || type == browseType
+        }
         if (requests.isEmpty() && serverSearches.isEmpty()) {
             activeJob?.cancel()
             lastRequestKey = null
@@ -240,6 +303,7 @@ object SearchRepository {
     fun refreshDiscover(
         addons: List<ManagedAddon>,
         forceRefresh: Boolean = false,
+        browseType: String? = null,
     ) {
         val enabledAddons = addons.enabledAddons()
         val hasPendingAddonManifests = enabledAddons.hasPendingEnabledManifests()
@@ -281,6 +345,7 @@ object SearchRepository {
             sources = sources,
             hideUnreleasedContent = hideUnreleasedContent,
             hasPendingAddonManifests = hasPendingAddonManifests,
+            browseType = browseType,
         )
         if (canReuseRequestState(forceRefresh, requestKey, lastDiscoverRequestKey)) {
             log.d {
@@ -305,22 +370,28 @@ object SearchRepository {
         val preferredCatalogKey = DiscoverSelectionStorage.loadCatalogKey()
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
+        val sortedSources = sources.sortedWith(
+            compareBy<DiscoverCatalogOption> { it.browseType.typeSortKey() }
+                .thenBy { it.catalogName },
+        )
+        val availableOptions = if (browseType == null) {
+            listOf(buildCombinedDiscoverCatalogOption(sortedSources)) + sortedSources
+        } else {
+            sortedSources.filter { it.browseType == browseType }.ifEmpty { sortedSources }
+        }
         val selectedCatalog = requireNotNull(
             resolveDiscoverCatalog(
-                sources = sources,
+                sources = availableOptions,
                 preferredCatalogKey = preferredCatalogKey,
                 currentCatalogKey = current.selectedCatalogKey,
             ),
         )
-        val typeOptions = sources.map { it.type }.distinct()
-        val selectedType = selectedCatalog.type
-        val catalogOptions = sources.filter { it.type == selectedType }
         val selectedGenre = selectedCatalog.resolveGenreSelection(current.selectedGenre)
 
         _discoverUiState.value = DiscoverUiState(
-            typeOptions = typeOptions,
-            selectedType = selectedType,
-            catalogOptions = catalogOptions,
+            typeOptions = emptyList(),
+            selectedType = null,
+            catalogOptions = availableOptions,
             selectedCatalogKey = selectedCatalog.key,
             selectedGenre = selectedGenre,
             items = emptyList(),
@@ -331,7 +402,7 @@ object SearchRepository {
         )
 
         log.d {
-            "Discover refresh prepared type=$selectedType catalog=${selectedCatalog.key} " +
+            "Discover refresh prepared catalog=${selectedCatalog.key} " +
                 "genre=${selectedGenre ?: "<all>"} sources=${sources.size}"
         }
 
@@ -345,7 +416,7 @@ object SearchRepository {
         val current = _discoverUiState.value
         if (current.selectedType == type) return
 
-        val catalogOptions = discoverSources.filter { it.type == type }
+        val catalogOptions = discoverSources.filter { it.browseType == type }
         val selectedCatalog = catalogOptions.firstOrNull() ?: run {
             _discoverUiState.value = current.copy(
                 selectedType = type,
@@ -547,18 +618,25 @@ object SearchRepository {
 
         activeDiscoverJob = scope.launch {
             runCatching {
-                val server = selectedCatalog.server
-                if (server != null) {
-                    ServerCatalog.page(server, skip = requestedSkip)
-                } else {
-                    fetchCatalogPage(
-                        manifestUrl = selectedCatalog.manifestUrl,
-                        type = selectedCatalog.type,
-                        catalogId = selectedCatalog.catalogId,
-                        genre = current.selectedGenre,
-                        skip = requestedSkip.takeIf { it > 0 },
+                when {
+                    selectedCatalog.isAllCombined -> fetchCombinedDiscoverPage(
+                        sources = selectedCatalog.combinedSources,
+                        requestedGenre = current.selectedGenre,
+                        requestedSkip = requestedSkip,
                         forceRefresh = forceRefresh,
                     )
+                    selectedCatalog.server != null -> ServerCatalog.page(selectedCatalog.server, skip = requestedSkip)
+                    else -> {
+                        val effectiveGenre = resolveGenreForDiscoverSource(selectedCatalog, current.selectedGenre)
+                        fetchCatalogPage(
+                            manifestUrl = selectedCatalog.manifestUrl,
+                            type = selectedCatalog.type,
+                            catalogId = selectedCatalog.catalogId,
+                            genre = effectiveGenre,
+                            skip = requestedSkip.takeIf { it > 0 },
+                            forceRefresh = forceRefresh,
+                        )
+                    }
                 }.withUnreleasedFilter()
             }.fold(
                 onSuccess = { page ->
@@ -629,6 +707,96 @@ object SearchRepository {
                 },
             )
         }
+    }
+
+    private suspend fun fetchCombinedDiscoverPage(
+        sources: List<DiscoverCatalogOption>,
+        requestedGenre: String?,
+        requestedSkip: Int,
+        forceRefresh: Boolean,
+    ): CatalogPage = coroutineScope {
+        val eligibleSources = sources.mapNotNull { source ->
+            if (requestedGenre == null) {
+                source to null
+            } else {
+                val resolved = resolveGenreForDiscoverSourceIfSupported(source, requestedGenre)
+                    ?: return@mapNotNull null
+                source to resolved
+            }
+        }
+        if (eligibleSources.isEmpty()) {
+            return@coroutineScope CatalogPage(items = emptyList(), rawItemCount = 0, nextSkip = null)
+        }
+
+        val results = eligibleSources.map { (source, sourceGenre) ->
+            async {
+                source to runCatching {
+                    val server = source.server
+                    if (server != null) {
+                        ServerCatalog.page(server, skip = requestedSkip)
+                    } else {
+                        fetchCatalogPage(
+                            manifestUrl = source.manifestUrl,
+                            type = source.type,
+                            catalogId = source.catalogId,
+                            genre = sourceGenre,
+                            skip = requestedSkip.takeIf { it > 0 },
+                            forceRefresh = forceRefresh,
+                        )
+                    }
+                }
+            }
+        }.awaitAll()
+
+        results.forEach { (_, result) ->
+            val err = result.exceptionOrNull()
+            if (err is CancellationException) throw err
+        }
+
+        val successes = results.mapNotNull { (source, result) ->
+            result.getOrNull()?.let { page -> source to page }
+        }
+        if (successes.isEmpty()) {
+            val firstError = results.firstNotNullOfOrNull { (_, result) -> result.exceptionOrNull() }
+            if (firstError != null) throw firstError
+            return@coroutineScope CatalogPage(items = emptyList(), rawItemCount = 0, nextSkip = null)
+        }
+
+        val combinedItems = roundRobinDiscoverItems(successes.map { (_, page) -> page.items })
+        val maxRawCount = successes.maxOfOrNull { (_, page) -> page.rawItemCount } ?: 0
+        val nextSkip = successes
+            .filter { (source, _) -> source.supportsPagination }
+            .mapNotNull { (_, page) -> page.nextSkip }
+            .minOrNull()
+        CatalogPage(
+            items = combinedItems,
+            rawItemCount = maxRawCount,
+            nextSkip = nextSkip,
+        )
+    }
+
+    private fun resolveGenreForDiscoverSource(
+        source: DiscoverCatalogOption,
+        requestedGenre: String?,
+    ): String? {
+        if (requestedGenre == null) return null
+        if (source.manifestUrl == com.nuvio.app.features.addons.VORTEX_CINEMETA ||
+            source.manifestUrl.contains("cinemeta", ignoreCase = true)
+        ) {
+            return TmdbGenres.toCinemetaGenre(requestedGenre)
+        }
+        return requestedGenre
+    }
+
+    private fun resolveGenreForDiscoverSourceIfSupported(
+        source: DiscoverCatalogOption,
+        requestedGenre: String,
+    ): String? {
+        if (source.server != null) return null
+        val mapped = resolveGenreForDiscoverSource(source, requestedGenre) ?: requestedGenre
+        if (source.genreOptions.isEmpty()) return mapped
+        return source.genreOptions.firstOrNull { it.equals(requestedGenre, ignoreCase = true) }
+            ?: source.genreOptions.firstOrNull { it.equals(mapped, ignoreCase = true) }
     }
 }
 

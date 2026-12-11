@@ -1,5 +1,6 @@
 package com.nuvio.app.features.search
 
+import com.nuvio.app.features.addons.VORTEX_ANIME
 import com.nuvio.app.features.catalog.CatalogTarget
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.HomeCatalogSection
@@ -25,6 +26,8 @@ enum class DiscoverEmptyStateReason {
     RequestFailed,
 }
 
+internal const val ALL_DISCOVER_CATALOG_KEY = "vortex:discover:all"
+
 data class DiscoverCatalogOption(
     val key: String,
     val addonName: String,
@@ -36,7 +39,16 @@ data class DiscoverCatalogOption(
     val genreRequired: Boolean = false,
     val supportsPagination: Boolean = false,
     val server: CatalogTarget.Server? = null,
+    val isAllCombined: Boolean = false,
+    val combinedSources: List<DiscoverCatalogOption> = emptyList(),
 )
+
+internal val DiscoverCatalogOption.browseType: String
+    get() = when {
+        isAllCombined -> "all"
+        manifestUrl == VORTEX_ANIME -> "anime"
+        else -> type
+    }
 
 data class DiscoverUiState(
     val typeOptions: List<String> = emptyList(),

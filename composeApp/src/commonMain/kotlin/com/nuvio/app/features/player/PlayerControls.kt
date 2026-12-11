@@ -29,6 +29,8 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Lock
@@ -51,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -77,6 +80,7 @@ import com.nuvio.app.core.ui.themePalette
 import com.nuvio.app.core.ui.accentBrush
 import com.nuvio.app.core.ui.appIconPainter
 import com.nuvio.app.core.ui.gradientMask
+import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.core.ui.nuvioTypeScale
 import com.nuvio.app.features.streams.StreamBadge
 import nuvio.composeapp.generated.resources.*
@@ -135,6 +139,9 @@ internal fun PlayerControlsShell(
     foldLayout: Boolean = false,
     gestureController: PlayerGestureController? = null,
     onWake: () -> Unit = {},
+    compactPortraitLayout: Boolean = false,
+    isFullscreen: Boolean = false,
+    onToggleFullscreen: (() -> Unit)? = null,
 ) {
     if (foldLayout) {
         FoldControls(
@@ -223,7 +230,34 @@ internal fun PlayerControlsShell(
                 .fillMaxSize()
                 .padding(horizontal = horizontalSafePadding),
         ) {
-            if (useLegacyLayout) {
+            if (compactPortraitLayout && !isFullscreen) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    NuvioBackButton(
+                        onClick = onBack,
+                        containerColor = Color.Black.copy(alpha = 0.45f),
+                        contentColor = Color.White,
+                        buttonSize = 36.dp,
+                        iconSize = 18.dp,
+                        contentDescription = stringResource(Res.string.compose_player_close),
+                    )
+                    if (onToggleFullscreen != null) {
+                        PlayerHeaderIconButton(
+                            icon = Icons.Rounded.Fullscreen,
+                            contentDescription = "Fullscreen",
+                            buttonSize = 36.dp,
+                            iconSize = 18.dp,
+                            onClick = onToggleFullscreen,
+                        )
+                    }
+                }
+            } else if (useLegacyLayout) {
                 PlayerHeader(
                     title = title,
                     streamTitle = streamTitle,
@@ -256,6 +290,19 @@ internal fun PlayerControlsShell(
                 )
             } else {
                 if (showPlaybackControls) {
+                    if (isFullscreen && onToggleFullscreen != null) {
+                        PlayerHeaderIconButton(
+                            icon = Icons.Rounded.FullscreenExit,
+                            contentDescription = "Exit fullscreen",
+                            buttonSize = metrics.headerIconSize + 14.dp,
+                            iconSize = metrics.headerIconSize,
+                            onClick = onToggleFullscreen,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .windowInsetsPadding(WindowInsets.safeContent.only(WindowInsetsSides.Top))
+                                .padding(horizontal = metrics.horizontalPadding, vertical = metrics.verticalPadding / 4),
+                        )
+                    }
                     PlayerToolbar(
                         isLocked = isLocked,
                         onLockToggle = onLockToggle,
@@ -304,7 +351,7 @@ internal fun PlayerControlsShell(
                 }
             }
 
-            if (showPlaybackControls && useLegacyLayout) {
+            if (showPlaybackControls && useLegacyLayout && !compactPortraitLayout) {
                 ProgressControls(
                     playbackSnapshot = playbackSnapshot,
                     displayedPositionMs = displayedPositionMs,
@@ -327,7 +374,58 @@ internal fun PlayerControlsShell(
                         .padding(bottom = metrics.sliderBottomOffset),
                 )
             }
-            if (showPlaybackControls && !useLegacyLayout) {
+            if (showPlaybackControls && (compactPortraitLayout && !isFullscreen)) {
+                Column(
+                    modifier = Modifier
+                        .onSizeChanged { size -> timelineHeight = with(density) { size.height.toDp() } }
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    PlayerTimeline(
+                        snapshot = playbackSnapshot,
+                        displayedPositionMs = displayedPositionMs,
+                        onScrubChange = onScrubChange,
+                        onScrubFinished = {
+                            onInteraction()
+                            onScrubFinished(it)
+                        },
+                        chapters = chapters,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        val elapsed = formatPlaybackTime(displayedPositionMs)
+                        val total = formatPlaybackTime(playbackSnapshot.durationMs)
+                        Text(
+                            text = if (playbackSnapshot.durationMs > 0L) "$elapsed / $total" else elapsed,
+                            color = Color.White.copy(alpha = 0.88f),
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.clickable {
+                                onInteraction()
+                                onRuntimeClick()
+                            },
+                        )
+                        if (onToggleFullscreen != null) {
+                            PlayerHeaderIconButton(
+                                icon = Icons.Rounded.Fullscreen,
+                                contentDescription = "Fullscreen",
+                                buttonSize = 32.dp,
+                                iconSize = 18.dp,
+                                onClick = {
+                                    onInteraction()
+                                    onToggleFullscreen()
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            if (showPlaybackControls && !useLegacyLayout && !(compactPortraitLayout && !isFullscreen)) {
                 Column(
                     modifier = Modifier
                         .onSizeChanged { size -> timelineHeight = with(density) { size.height.toDp() } }
@@ -566,9 +664,10 @@ internal fun PlayerHeaderIconButton(
     iconSize: androidx.compose.ui.unit.Dp,
     onClick: () -> Unit,
     tint: Color = Color.White,
+    modifier: Modifier = Modifier,
 ) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .size(buttonSize)
             .clip(CircleShape)
             .background(Color.Black.copy(alpha = 0.35f))
@@ -629,15 +728,17 @@ private fun SideControlButton(
     Box(
         modifier = Modifier
             .clip(CircleShape)
+            .background(Color.White.copy(alpha = 0.12f))
+            .border(1.dp, Color.White.copy(alpha = 0.10f), CircleShape)
             .clickable(onClick = onClick)
-            .padding(metrics.sideButtonPadding),
+            .padding(metrics.sideButtonPadding + 4.dp),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = Color.White,
-            modifier = Modifier.size(metrics.playIconSize),
+            modifier = Modifier.size(metrics.playIconSize * 0.85f),
         )
     }
 }
@@ -652,17 +753,22 @@ internal fun PlayPauseControlButton(
     val playPausePainter = appIconPainter(
         if (isPlaying) AppIconResource.PlayerPause else AppIconResource.PlayerPlay,
     )
+    val accent = MaterialTheme.nuvio.colors.accent
+    val onAccent = MaterialTheme.nuvio.colors.onAccent
 
     Box(
         modifier = Modifier
+            .shadow(16.dp, CircleShape, clip = false)
             .clip(CircleShape)
+            .background(accent)
             .clickable(onClick = onClick)
-            .padding(metrics.playButtonPadding),
+            .padding(metrics.playButtonPadding + 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         if (isBuffering) {
             NuvioLoadingIndicator(
                 modifier = Modifier.size(metrics.playIconSize),
+                color = onAccent,
             )
         } else {
             Icon(
@@ -672,7 +778,7 @@ internal fun PlayPauseControlButton(
                 } else {
                     stringResource(Res.string.detail_btn_play)
                 },
-                tint = Color.White,
+                tint = onAccent,
                 modifier = Modifier.size(metrics.playIconSize),
             )
         }

@@ -17,6 +17,15 @@ internal fun LazyListScope.settingsRootContent(
     showNotificationsEntry: Boolean = true,
     category: SettingsCategory? = null,
 ) {
+    if (!isTablet && category == null) {
+        settingsHubContent(
+            onPageClick = onPageClick,
+            onSwitchProfileClick = onSwitchProfileClick,
+            onWatchPartyClick = onWatchPartyClick,
+            showNotificationsEntry = showNotificationsEntry,
+        )
+        return
+    }
     SettingsCategory.entries.filter { category == null || it == category }.forEach { group ->
         item(key = group.name) {
             SettingsGroup(isTablet = isTablet) {
@@ -25,6 +34,13 @@ internal fun LazyListScope.settingsRootContent(
                         SettingsPageRow(
                             page = SettingsPage.Account,
                             description = Res.string.compose_settings_root_account_description,
+                            isTablet = isTablet,
+                            onPageClick = onPageClick,
+                        )
+                        SettingsGroupDivider(isTablet = isTablet)
+                        SettingsPageRow(
+                            page = SettingsPage.Taste,
+                            description = Res.string.taste_settings_description,
                             isTablet = isTablet,
                             onPageClick = onPageClick,
                         )
@@ -63,11 +79,25 @@ internal fun LazyListScope.settingsRootContent(
                             isTablet = isTablet,
                             onPageClick = onPageClick,
                         )
+                        SettingsGroupDivider(isTablet = isTablet)
+                        SettingsPageRow(
+                            page = SettingsPage.GenreRows,
+                            description = Res.string.genre_rows_description,
+                            isTablet = isTablet,
+                            onPageClick = onPageClick,
+                        )
                     }
                     SettingsCategory.Watch -> {
                         SettingsPageRow(
                             page = SettingsPage.ContentDiscovery,
                             description = Res.string.compose_settings_root_content_discovery_description,
+                            isTablet = isTablet,
+                            onPageClick = onPageClick,
+                        )
+                        SettingsGroupDivider(isTablet = isTablet)
+                        SettingsPageRow(
+                            page = SettingsPage.Sources,
+                            description = Res.string.settings_sources_description,
                             isTablet = isTablet,
                             onPageClick = onPageClick,
                         )

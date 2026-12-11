@@ -14,7 +14,7 @@ internal object WindowsAppShortcutIconUpdater {
             } finally {
                 onComplete()
             }
-        }, "Nuvio Windows app icon updater").apply { isDaemon = false }.start()
+        }, "Vortex Windows app icon updater").apply { isDaemon = false }.start()
     }
 
     private fun update(icon: AppIconOption) {
@@ -22,7 +22,7 @@ internal object WindowsAppShortcutIconUpdater {
         runCatching {
             val resource = "icons/app-icon-${icon.key}-transparent.ico"
             val localAppData = knownFolder("LocalApplicationData") ?: return@runCatching
-            val iconDirectory = localAppData.resolve("Nuvio/icons")
+            val iconDirectory = localAppData.resolve("Vortex/icons")
             Files.createDirectories(iconDirectory)
             val iconFile = iconDirectory.resolve("app-icon-${icon.key}-transparent.ico")
             Thread.currentThread().contextClassLoader.getResourceAsStream(resource)?.use { input ->
@@ -49,16 +49,27 @@ internal object WindowsAppShortcutIconUpdater {
         val commonDesktop = knownFolder("CommonDesktopDirectory")
         val commonPrograms = knownFolder("CommonPrograms")
 
-        desktop?.let { yield(it.resolve("Nuvio.lnk")) }
+        desktop?.let {
+            yield(it.resolve("Vortex.lnk"))
+            yield(it.resolve("Nuvio.lnk"))
+        }
         programs?.let {
+            yield(it.resolve("Vortex.lnk"))
+            yield(it.resolve("Vortex/Vortex.lnk"))
             yield(it.resolve("Nuvio.lnk"))
             yield(it.resolve("Nuvio/Nuvio.lnk"))
         }
         applicationData?.let {
+            yield(it.resolve("Microsoft/Internet Explorer/Quick Launch/User Pinned/TaskBar/Vortex.lnk"))
             yield(it.resolve("Microsoft/Internet Explorer/Quick Launch/User Pinned/TaskBar/Nuvio.lnk"))
         }
-        commonDesktop?.let { yield(it.resolve("Nuvio.lnk")) }
+        commonDesktop?.let {
+            yield(it.resolve("Vortex.lnk"))
+            yield(it.resolve("Nuvio.lnk"))
+        }
         commonPrograms?.let {
+            yield(it.resolve("Vortex/Vortex.lnk"))
+            yield(it.resolve("Vortex.lnk"))
             yield(it.resolve("Nuvio/Nuvio.lnk"))
             yield(it.resolve("Nuvio.lnk"))
         }

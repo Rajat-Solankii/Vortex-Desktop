@@ -68,9 +68,11 @@ fun PinEntryDialog(
     onDismiss: () -> Unit,
     onVerified: ((String) -> Unit)? = null,
     onForgotPin: (() -> Unit)? = null,
+    title: String? = null,
+    initialError: String? = null,
 ) {
     var pin by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf(initialError) }
     var isVerifying by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
@@ -147,7 +149,7 @@ fun PinEntryDialog(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
-                text = stringResource(Res.string.pin_enter),
+                text = title ?: stringResource(Res.string.pin_enter),
                 style = MaterialTheme.typography.headlineLarge,
                 color = MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.Bold,

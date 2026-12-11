@@ -4,12 +4,18 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.gestures.stopScroll
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -104,6 +110,7 @@ import com.nuvio.app.features.watching.domain.WatchingContentRef
 import com.nuvio.app.features.watching.domain.isReleasedBy
 import com.nuvio.app.features.collection.CollectionRepository
 import com.nuvio.app.features.profiles.ProfileRepository
+import com.nuvio.app.features.taste.TasteRepository
 import com.nuvio.app.features.home.components.HomeCollectionRowSection
 import com.nuvio.app.features.home.components.prefetchDesktopPosterItems
 import kotlinx.coroutines.Dispatchers
@@ -143,6 +150,8 @@ fun HomeScreen(
     continueWatchingDisintegrationRequest: DisintegrationRequest<String>? = null,
     onFolderClick: ((collectionId: String, folderId: String) -> Unit)? = null,
     onFirstCatalogRendered: (() -> Unit)? = null,
+    vortexMode: HomeContentMode? = null,
+    onVortexModeSelected: (HomeContentMode?) -> Unit = {},
 ) {
     LaunchedEffect(Unit) {
         withContext(Dispatchers.Default) {
@@ -163,7 +172,42 @@ fun HomeScreen(
         state.addons.enabledAddons().toHomeAddonSignals()
     }
     val homeUiState by HomeRepository.uiState.collectAsStateWithLifecycle()
-    HomeHeroMetaLoadEffect(homeUiState.heroItems)
+    val tasteProfile by remember {
+        TasteRepository.ensureLoaded()
+        TasteRepository.taste
+    }.collectAsStateWithLifecycle()
+    val tasteRefreshKey = Triple(
+        tasteProfile.picksSignature,
+        tasteProfile.movieGenreRows,
+        tasteProfile.seriesGenreRows,
+    )
+    var lastObservedTasteRefreshKey by remember { mutableStateOf<Triple<String, List<String>, List<String>>?>(null) }
+    LaunchedEffect(tasteRefreshKey) {
+        val previous = lastObservedTasteRefreshKey
+        lastObservedTasteRefreshKey = tasteRefreshKey
+        if (previous != null && previous != tasteRefreshKey) {
+            HomeRepository.refresh(AddonRepository.uiState.value.addons.enabledAddons())
+        }
+    }
+    val vortexSections = remember(homeUiState.sections, vortexMode) {
+        if (isDesktop && vortexMode != null) {
+            homeUiState.sections.filter(vortexMode::includes)
+        } else {
+            homeUiState.sections
+        }
+    }
+    val vortexHeroItems = remember(vortexSections, homeUiState.heroItems, vortexMode) {
+        val sections = vortexSections
+        val heroKeys = sections.flatMap { it.items }.mapTo(HashSet()) { it.stableKey() }
+        if (!isDesktop || vortexMode == null) {
+            homeUiState.heroItems
+                .ifEmpty { sections.asSequence().flatMap { it.items.asSequence() }.distinctBy { it.stableKey() }.take(8).toList() }
+        } else {
+            homeUiState.heroItems.filter { it.stableKey() in heroKeys }
+                .ifEmpty { sections.asSequence().flatMap { it.items.asSequence() }.distinctBy { it.stableKey() }.take(8).toList() }
+        }
+    }
+    HomeHeroMetaLoadEffect(vortexHeroItems)
     val homeSettingsUiState by remember {
         HomeCatalogSettingsRepository.snapshot()
         HomeCatalogSettingsRepository.uiState
@@ -932,6 +976,9 @@ fun HomeScreen(
     val keyedEnabledHomeItems = remember(enabledHomeItems) {
         enabledHomeItems.withDuplicateSafeLazyKeys(HomeCatalogSettingsItem::key)
     }
+    val enabledSettingKeys = remember(enabledHomeItems) {
+        enabledHomeItems.mapTo(HashSet()) { it.key }
+    }
     val resolvedBadgeInputs = remember(activeProfileId, effectiveWatchProgressSource) {
         mutableStateOf<Triple<WatchedUiState, List<WatchProgressEntry>, String>?>(null)
     }
@@ -959,10 +1006,10 @@ fun HomeScreen(
             item.isCollection && collectionsMap[item.key] != null
         }
     }
-    val hasRenderableHomeRows = homeUiState.sections.isNotEmpty() || hasRenderableCollectionRows
+    val hasRenderableHomeRows = vortexSections.isNotEmpty() || hasRenderableCollectionRows
     val showHeroSlot = shouldShowHomeHeroSlot(
         heroEnabled = homeSettingsUiState.heroEnabled,
-        hasHeroItems = homeUiState.heroItems.isNotEmpty(),
+        hasHeroItems = vortexHeroItems.isNotEmpty(),
         isResolvingHeroSources = isResolvingHeroSources,
         hasRenderableHomeRows = hasRenderableHomeRows,
     )
@@ -972,7 +1019,7 @@ fun HomeScreen(
         showHeroSlot = showHeroSlot,
     )
     val showHeroSkeleton = showHeroSlot &&
-        homeUiState.heroItems.isEmpty() &&
+        vortexHeroItems.isEmpty() &&
         isResolvingHeroSources
     val isInitialHomeContentLoading = shouldShowInitialHomeLoading(
         hasRenderableHomeRows = hasRenderableHomeRows,
@@ -1098,9 +1145,33 @@ fun HomeScreen(
             topPadding = effectiveTopPadding,
             listState = homeListState,
         ) {
+            if (isDesktop) {
+                item(key = "home_content_mode") {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()).padding(
+                            horizontal = 24.dp,
+                            vertical = 6.dp,
+                        ).padding(top = if (showHeroSlot) topChromePadding ?: 0.dp else 0.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(
+                            selected = vortexMode == null,
+                            onClick = { onVortexModeSelected(null) },
+                            label = { Text("All") },
+                        )
+                        HomeContentMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = vortexMode == mode,
+                                onClick = { onVortexModeSelected(mode) },
+                                label = { Text(mode.name) },
+                            )
+                        }
+                    }
+                }
+            }
             if (showHeroSlot) {
                 item(key = "home_hero", contentType = "hero") {
-                    val homeHeroState = rememberHomeHeroState(homeUiState.heroItems)
+                    val homeHeroState = rememberHomeHeroState(vortexHeroItems)
                     Crossfade(
                         targetState = showHeroSkeleton,
                         modifier = Modifier.nuvioHorizontalScrollBleed(LocalVerticalBarPadding.current),
@@ -1115,7 +1186,7 @@ fun HomeScreen(
                                 sectionPadding = if (isDesktop) homeSectionPadding else null,
                             )
 
-                            homeUiState.heroItems.isNotEmpty() -> HomeHeroSection(
+                            vortexHeroItems.isNotEmpty() -> HomeHeroSection(
                                 items = homeHeroState.items,
                                 modifier = Modifier,
                                 viewportHeight = maxHeight,
@@ -1221,11 +1292,11 @@ fun HomeScreen(
                     }
                 }
 
-                homeUiState.sections.isEmpty() && homeUiState.heroItems.isEmpty() &&
+                vortexSections.isEmpty() && vortexHeroItems.isEmpty() &&
                     (!continueWatchingPreferences.isVisible || !hasContinueWatchingRows) &&
                     !hasRenderableCollectionRows -> {
                     item(key = "home_empty", contentType = "empty") {
-                        val loadFailed = !homeUiState.errorMessage.isNullOrBlank()
+                        val loadFailed = !homeUiState.errorMessage.isNullOrBlank() || isDesktop
                         if (networkStatusUiState.isOfflineLike && loadFailed) {
                             NuvioNetworkOfflineCard(
                                 condition = networkStatusUiState.condition,
@@ -1280,6 +1351,50 @@ fun HomeScreen(
                         disintegrationRequest = continueWatchingDisintegrationRequest,
                     )
 
+                    val forYouSection = sectionsMap[FOR_YOU_CATALOG_KEY]
+                    if (
+                        forYouSection != null &&
+                        forYouSection.items.isNotEmpty() &&
+                        FOR_YOU_CATALOG_KEY !in enabledSettingKeys &&
+                        (!isDesktop || vortexMode == null || vortexMode.includes(forYouSection))
+                    ) {
+                        item(key = FOR_YOU_CATALOG_KEY, contentType = "catalog") {
+                            val viewAllClick = remember(onCatalogClick, forYouSection, homeCatalogPreviewLimit) {
+                                if (forYouSection.canOpenCatalog(homeCatalogPreviewLimit)) {
+                                    onCatalogClick?.let { cb -> { cb(forYouSection) } }
+                                } else {
+                                    null
+                                }
+                            }
+                            if (isDesktop && VortexShowcase(forYouSection, homeSectionPadding, onPosterClick, viewAllClick)) return@item
+                            HomeCatalogRowSection(
+                                section = forYouSection,
+                                entries = if (isDesktop) {
+                                    forYouSection.items
+                                } else {
+                                    forYouSection.items.take(homeCatalogPreviewLimit)
+                                },
+                                modifier = Modifier.padding(bottom = 12.dp),
+                                sectionPadding = homeSectionPadding,
+                                onViewAllClick = viewAllClick,
+                                watchedKeys = watchedUiState.watchedKeys,
+                                fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
+                                onPosterClick = onPosterClick,
+                                onPosterLongClick = onPosterLongClick,
+                            )
+                        }
+                    }
+
+                    if (isDesktop) {
+                        item(key = "vortex_genre_shelf") {
+                            VortexGenreShelf(
+                                mode = vortexMode,
+                                padding = homeSectionPadding,
+                                open = onPosterClick,
+                                preferredGenres = (tasteProfile.movieGenreRows + tasteProfile.seriesGenreRows).distinct(),
+                            )
+                        }
+                    }
                     keyedEnabledHomeItems.forEach { keyedSettingsItem ->
                         val settingsItem = keyedSettingsItem.value
                         if (settingsItem.isCollection) {
@@ -1297,7 +1412,7 @@ fun HomeScreen(
                             }
                         } else {
                             val section = sectionsMap[settingsItem.key]
-                            if (section != null && section.items.isNotEmpty()) {
+                            if (section != null && section.items.isNotEmpty() && (!isDesktop || vortexMode == null || vortexMode.includes(section))) {
                                 item(key = keyedSettingsItem.lazyKey, contentType = "catalog") {
                                     val viewAllClick = remember(onCatalogClick, section, homeCatalogPreviewLimit) {
                                         if (section.canOpenCatalog(homeCatalogPreviewLimit)) {
@@ -1306,6 +1421,7 @@ fun HomeScreen(
                                             null
                                         }
                                     }
+                                    if (isDesktop && VortexShowcase(section, homeSectionPadding, onPosterClick, viewAllClick)) return@item
                                     HomeCatalogRowSection(
                                         section = section,
                                         entries = if (isDesktop) {
@@ -1325,6 +1441,39 @@ fun HomeScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+
+                    val tasteGenreSections = homeUiState.sections.filter { section ->
+                        section.key.startsWith(GENRE_ROW_KEY_PREFIX) &&
+                            section.items.isNotEmpty() &&
+                            section.key !in enabledSettingKeys &&
+                            (!isDesktop || vortexMode == null || vortexMode.includes(section))
+                    }
+                    tasteGenreSections.forEach { genreSection ->
+                        item(key = genreSection.key, contentType = "catalog") {
+                            val viewAllClick = remember(onCatalogClick, genreSection, homeCatalogPreviewLimit) {
+                                if (genreSection.canOpenCatalog(homeCatalogPreviewLimit)) {
+                                    onCatalogClick?.let { cb -> { cb(genreSection) } }
+                                } else {
+                                    null
+                                }
+                            }
+                            HomeCatalogRowSection(
+                                section = genreSection,
+                                entries = if (isDesktop) {
+                                    genreSection.items
+                                } else {
+                                    genreSection.items.take(homeCatalogPreviewLimit)
+                                },
+                                modifier = Modifier.padding(bottom = 12.dp),
+                                sectionPadding = homeSectionPadding,
+                                onViewAllClick = viewAllClick,
+                                watchedKeys = watchedUiState.watchedKeys,
+                                fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
+                                onPosterClick = onPosterClick,
+                                onPosterLongClick = onPosterLongClick,
+                            )
                         }
                     }
 

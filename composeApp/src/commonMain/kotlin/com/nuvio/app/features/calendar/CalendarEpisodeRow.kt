@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.nuvio.app.core.i18n.localizedSeasonEpisodeCode
+import com.nuvio.app.core.format.formatLocalTime
 import com.nuvio.app.core.time.EpisodeReleaseDatePlatform
 import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.features.home.components.ContinueWatchingNewSeasonBadgeColor
@@ -79,13 +80,15 @@ internal fun CalendarEpisodeRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = episodeLine(entry),
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.textSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            episodeLine(entry).takeIf { it.isNotBlank() }?.let { detail ->
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             EpisodeStatus(entry, todayIso)
         }
     }
@@ -162,8 +165,13 @@ internal fun EpisodeStatus(
     )
 }
 
-private fun episodeLine(entry: CalendarEntry): String {
-    val code = localizedSeasonEpisodeCode(entry.episode.season, entry.episode.episode).orEmpty()
-    val title = entry.episode.title
-    return if (title.isNullOrBlank()) code else "$code · $title"
-}
+internal fun CalendarEntry.localAiringTime(): String? =
+    if (contentId.startsWith("anilist:") && episode.released.endsWith("Z") && 'T' in episode.released) {
+        formatLocalTime(releasedAt)
+    } else null
+
+private fun episodeLine(entry: CalendarEntry): String = listOfNotNull(
+    localizedSeasonEpisodeCode(entry.episode.season, entry.episode.episode).takeIf { entry.episode.episode > 0 },
+    entry.episode.title?.takeIf(String::isNotBlank),
+    entry.localAiringTime(),
+).joinToString(" · ")

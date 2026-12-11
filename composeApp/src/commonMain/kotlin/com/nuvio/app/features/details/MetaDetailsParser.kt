@@ -1,5 +1,6 @@
 package com.nuvio.app.features.details
 
+import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.streams.StreamBehaviorHints
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.StreamProxyHeaders
@@ -35,11 +36,13 @@ internal object MetaDetailsParser {
             type = meta.requiredString("type"),
             name = meta.requiredString("name"),
             imdbId = meta.string("imdb_id"),
+            tmdbId = meta.int("moviedb_id")?.takeIf { it > 0 },
             poster = meta.string("poster"),
             background = meta.string("background") ?: meta.string("landscapePoster")?.takeIf(String::isNotBlank),
             logo = meta.string("logo"),
             description = meta.string("description"),
             releaseInfo = meta.string("releaseInfo"),
+            released = meta.string("released"),
             lastAirDate = meta.string("lastAirDate"),
             status = meta.string("status"),
             imdbRating = meta.string("imdbRating"),
@@ -49,12 +52,15 @@ internal object MetaDetailsParser {
             director = meta.directors(links),
             writer = meta.writers(links),
             cast = meta.cast(links),
+            productionCompanies = meta.productionCompanies(),
+            networks = meta.networks(links),
             country = meta.string("country"),
             awards = meta.string("awards"),
             language = meta.string("language"),
             website = meta.string("website"),
             hasScheduledVideos = meta.behaviorHints().boolean("hasScheduledVideos") == true,
             defaultVideoId = meta.behaviorHints().string("defaultVideoId"),
+            moreLikeThis = meta.moreLikeThis(),
             trailers = meta.trailers(),
             links = links,
             seasonPosters = meta.seasonPosters(videos),
@@ -95,6 +101,101 @@ internal object MetaDetailsParser {
             val url = link.string("url") ?: return@mapNotNull null
             MetaLink(name = linkName, category = category, url = url)
         }
+
+    private fun JsonObject.productionCompanies(): List<MetaCompany> {
+        val appExtras = this["app_extras"] as? JsonObject
+        val sources = listOfNotNull(
+            this["productionCompanies"],
+            this["production_companies"],
+            this["studios"],
+            appExtras?.get("productionCompanies"),
+            appExtras?.get("production_companies"),
+            appExtras?.get("studios"),
+        )
+        return parseCompanySources(sources)
+    }
+
+    private fun JsonObject.networks(links: List<MetaLink>): List<MetaCompany> {
+        val appExtras = this["app_extras"] as? JsonObject
+        val sources = listOfNotNull(
+            this["networks"],
+            this["network"],
+            appExtras?.get("networks"),
+            appExtras?.get("network"),
+        )
+        val parsed = parseCompanySources(sources)
+        val fromLinks = links.filter { link ->
+            link.category.equals("network", ignoreCase = true) ||
+                link.category.equals("networks", ignoreCase = true)
+        }.map { MetaCompany(name = it.name) }
+        return (parsed + fromLinks).distinctBy { it.name.lowercase() }
+    }
+
+    private fun parseCompanySources(elements: List<JsonElement>): List<MetaCompany> {
+        val out = linkedMapOf<String, MetaCompany>()
+        for (element in elements) {
+            when (element) {
+                is JsonArray -> element.forEach { item ->
+                    val company = when (item) {
+                        is JsonObject -> {
+                            val name = item.string("name")?.trim()?.takeIf { it.isNotBlank() } ?: return@forEach
+                            MetaCompany(
+                                name = name,
+                                logo = (item.string("logo") ?: item.string("logo_path"))?.trim()?.takeIf { it.isNotBlank() },
+                                tmdbId = (item["tmdbId"] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 }
+                                    ?: (item["id"] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 },
+                            )
+                        }
+                        is JsonPrimitive -> item.contentOrNull?.trim()?.takeIf { it.isNotBlank() }?.let { MetaCompany(name = it) }
+                        else -> null
+                    } ?: return@forEach
+                    val key = company.name.lowercase()
+                    val existing = out[key]
+                    out[key] = if (existing == null) {
+                        company
+                    } else {
+                        existing.copy(
+                            logo = existing.logo ?: company.logo,
+                            tmdbId = existing.tmdbId ?: company.tmdbId,
+                        )
+                    }
+                }
+                is JsonPrimitive -> element.contentOrNull
+                    ?.split(',')
+                    ?.map(String::trim)
+                    ?.filter(String::isNotBlank)
+                    ?.forEach { name ->
+                        out.putIfAbsent(name.lowercase(), MetaCompany(name = name))
+                    }
+                else -> Unit
+            }
+        }
+        return out.values.toList()
+    }
+
+    private fun JsonObject.moreLikeThis(): List<MetaPreview> {
+        val rawList = (this["moreLikeThis"] as? JsonArray)
+            ?: (this["recommendations"] as? JsonArray)
+            ?: return emptyList()
+        return rawList.mapNotNull { element ->
+            val obj = element as? JsonObject ?: return@mapNotNull null
+            val itemId = obj.string("id")?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val itemType = obj.string("type")?.trim()?.takeIf { it.isNotBlank() } ?: "movie"
+            val itemName = (obj.string("name") ?: obj.string("title"))?.trim()?.takeIf { it.isNotBlank() }
+                ?: return@mapNotNull null
+            MetaPreview(
+                id = itemId,
+                type = itemType,
+                name = itemName,
+                poster = obj.string("poster"),
+                banner = obj.string("banner") ?: obj.string("background"),
+                description = obj.string("description"),
+                releaseInfo = obj.string("releaseInfo"),
+                imdbRating = obj.string("imdbRating"),
+                genres = obj.stringList("genres"),
+            )
+        }
+    }
 
     private fun JsonObject.int(name: String): Int? =
         this[name]?.jsonPrimitive?.intOrNull

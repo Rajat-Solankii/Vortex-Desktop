@@ -79,9 +79,11 @@ internal fun CalendarEpisodeCard(
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            localizedSeasonEpisodeCode(entry.episode.season, entry.episode.episode)?.let { code ->
+            val code = localizedSeasonEpisodeCode(entry.episode.season, entry.episode.episode)
+                .takeIf { entry.episode.episode > 0 }
+            listOfNotNull(code, entry.localAiringTime()).joinToString(" · ").takeIf(String::isNotBlank)?.let { label ->
                 Text(
-                    text = code,
+                    text = label,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.textPrimary,

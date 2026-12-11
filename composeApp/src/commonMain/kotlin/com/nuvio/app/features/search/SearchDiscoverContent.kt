@@ -10,12 +10,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.rememberScrollState
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nuvio.app.core.network.NetworkCondition
@@ -24,20 +29,36 @@ import com.nuvio.app.core.ui.NuvioDropdownOption
 import com.nuvio.app.core.ui.NuvioNetworkOfflineCard
 import com.nuvio.app.core.ui.nuvioDesktopDragScroll
 import com.nuvio.app.features.home.MetaPreview
+import com.nuvio.app.features.home.components.GenreChipRow
 import com.nuvio.app.features.home.components.PosterGridRow
 import com.nuvio.app.features.home.components.PosterGridSkeletonRow
 import com.nuvio.app.features.home.components.HomeEmptyStateCard
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
 
+internal enum class DiscoverSort(val label: org.jetbrains.compose.resources.StringResource) {
+    CatalogOrder(Res.string.vortex_discover_catalog_order),
+    TopRated(Res.string.vortex_discover_top_rated),
+    Newest(Res.string.vortex_discover_newest),
+}
+
+internal fun MetaPreview.discoverYear(): Int? =
+    releaseInfo?.take(4)?.toIntOrNull() ?: rawReleaseDate?.take(4)?.toIntOrNull()
+
 internal fun LazyListScope.discoverContent(
     state: DiscoverUiState,
     isSourceLoading: Boolean,
     columns: Int,
     networkCondition: NetworkCondition,
-    onTypeSelected: (String) -> Unit,
     onCatalogSelected: (String) -> Unit,
     onGenreSelected: (String?) -> Unit,
+    years: List<Int>,
+    selectedYear: Int?,
+    sort: DiscoverSort,
+    onYearSelected: (Int?) -> Unit,
+    onSortSelected: (DiscoverSort) -> Unit,
+    onSurprise: () -> Unit,
+    sectionPadding: Dp = 16.dp,
     onRetry: (() -> Unit)? = null,
     watchedKeys: Set<String> = emptySet(),
     fullyWatchedSeriesKeys: Set<String> = emptySet(),
@@ -45,26 +66,49 @@ internal fun LazyListScope.discoverContent(
     onPosterLongClick: ((MetaPreview) -> Unit)? = null,
 ) {
     item {
-        DiscoverSectionHeader(modifier = Modifier.padding(horizontal = 16.dp))
+        DiscoverSectionHeader(
+            canSurprise = state.items.isNotEmpty(),
+            onSurprise = onSurprise,
+            modifier = Modifier.padding(horizontal = sectionPadding),
+        )
     }
     item {
         DiscoverFilterRow(
             state = state,
-            modifier = Modifier.padding(horizontal = 16.dp),
-            onTypeSelected = onTypeSelected,
+            modifier = Modifier.padding(horizontal = sectionPadding),
             onCatalogSelected = onCatalogSelected,
             onGenreSelected = onGenreSelected,
+            years = years,
+            selectedYear = selectedYear,
+            sort = sort,
+            onYearSelected = onYearSelected,
+            onSortSelected = onSortSelected,
         )
+    }
+    if (state.genreOptions.isNotEmpty() && state.selectedCatalog?.genreRequired != true) {
+        item(key = "discover_genres") {
+            GenreChipRow(
+                genres = state.genreOptions,
+                selected = state.selectedGenre,
+                sectionPadding = sectionPadding,
+                onSelect = { genre -> onGenreSelected(genre.takeUnless { it == state.selectedGenre }) },
+            )
+        }
     }
     state.selectedCatalog?.let { selectedCatalog ->
         item {
-            Text(
-                text = stringResource(
+            val contextText = if (selectedCatalog.isAllCombined) {
+                stringResource(Res.string.vortex_discover_all_context)
+            } else {
+                stringResource(
                     Res.string.discover_catalog_context,
                     selectedCatalog.addonName,
-                    selectedCatalog.type.displayTypeLabel(),
-                ),
-                modifier = Modifier.padding(horizontal = 16.dp),
+                    selectedCatalog.browseType.displayTypeLabel(),
+                )
+            }
+            Text(
+                text = contextText,
+                modifier = Modifier.padding(horizontal = sectionPadding),
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
@@ -79,7 +123,7 @@ internal fun LazyListScope.discoverContent(
             items(2) {
                 PosterGridSkeletonRow(
                     columns = columns,
-                    modifier = Modifier.padding(horizontal = 16.dp),
+                    modifier = Modifier.padding(horizontal = sectionPadding),
                 )
             }
         }
@@ -91,7 +135,7 @@ internal fun LazyListScope.discoverContent(
                     errorMessage = state.errorMessage,
                     networkCondition = networkCondition,
                     onRetry = onRetry,
-                    modifier = Modifier.padding(horizontal = 16.dp),
+                    modifier = Modifier.padding(horizontal = sectionPadding),
                 )
             }
         }
@@ -102,7 +146,7 @@ internal fun LazyListScope.discoverContent(
                 PosterGridRow(
                     items = state.items.subList(firstIndex, minOf(firstIndex + columns, state.items.size)),
                     columns = columns,
-                    modifier = Modifier.padding(horizontal = 16.dp),
+                    modifier = Modifier.padding(horizontal = sectionPadding),
                     watchedKeys = watchedKeys,
                     fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
                     onPosterClick = onPosterClick,
@@ -112,7 +156,7 @@ internal fun LazyListScope.discoverContent(
             if (state.isLoading) {
                 item {
                     CatalogLoadingFooter(
-                        modifier = Modifier.padding(horizontal = 16.dp),
+                        modifier = Modifier.padding(horizontal = sectionPadding),
                     )
                 }
             }
@@ -121,21 +165,38 @@ internal fun LazyListScope.discoverContent(
 }
 
 @Composable
-private fun DiscoverSectionHeader(modifier: Modifier = Modifier) {
-    Text(
-        text = stringResource(Res.string.compose_search_discover_title),
-        modifier = modifier,
-        style = MaterialTheme.typography.displaySmall,
-        color = MaterialTheme.colorScheme.onBackground,
-    )
+private fun DiscoverSectionHeader(
+    canSurprise: Boolean,
+    onSurprise: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = stringResource(Res.string.compose_search_discover_title),
+            style = MaterialTheme.typography.displaySmall,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        TextButton(onClick = onSurprise, enabled = canSurprise) {
+            Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
+            Text(stringResource(Res.string.vortex_discover_surprise), modifier = Modifier.padding(start = 8.dp))
+        }
+    }
 }
 
 @Composable
 private fun DiscoverFilterRow(
     state: DiscoverUiState,
-    onTypeSelected: (String) -> Unit,
     onCatalogSelected: (String) -> Unit,
     onGenreSelected: (String?) -> Unit,
+    years: List<Int>,
+    selectedYear: Int?,
+    sort: DiscoverSort,
+    onYearSelected: (Int?) -> Unit,
+    onSortSelected: (DiscoverSort) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val filterScrollState = rememberScrollState()
@@ -145,19 +206,32 @@ private fun DiscoverFilterRow(
             .horizontalScroll(filterScrollState),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        NuvioDropdownChip(
-            title = stringResource(Res.string.discover_select_type),
-            label = state.selectedType?.displayTypeLabel() ?: stringResource(Res.string.discover_type),
-            selectedKey = state.selectedType,
-            options = state.typeOptions.map { NuvioDropdownOption(key = it, label = it.displayTypeLabel()) },
-            enabled = state.typeOptions.isNotEmpty(),
-            onSelected = { onTypeSelected(it.key) },
-        )
+        val selectedCatalogOption = state.selectedCatalog
+        val selectedCatalogLabel = when {
+            selectedCatalogOption == null -> stringResource(Res.string.discover_catalog)
+            selectedCatalogOption.isAllCombined -> stringResource(Res.string.vortex_discover_all_catalogs)
+            else -> stringResource(
+                Res.string.discover_catalog_context,
+                selectedCatalogOption.catalogName,
+                selectedCatalogOption.browseType.displayTypeLabel(),
+            )
+        }
         NuvioDropdownChip(
             title = stringResource(Res.string.discover_select_catalog),
-            label = state.selectedCatalog?.catalogName ?: stringResource(Res.string.discover_catalog),
+            label = selectedCatalogLabel,
             selectedKey = state.selectedCatalogKey,
-            options = state.catalogOptions.map { option -> NuvioDropdownOption(key = option.key, label = option.catalogName) },
+            options = state.catalogOptions.map { option ->
+                val optionLabel = if (option.isAllCombined) {
+                    stringResource(Res.string.vortex_discover_all_catalogs)
+                } else {
+                    stringResource(
+                        Res.string.discover_catalog_context,
+                        option.catalogName,
+                        option.browseType.displayTypeLabel(),
+                    )
+                }
+                NuvioDropdownOption(key = option.key, label = optionLabel)
+            },
             enabled = state.catalogOptions.isNotEmpty(),
             onSelected = { onCatalogSelected(it.key) },
         )
@@ -178,6 +252,25 @@ private fun DiscoverFilterRow(
             onSelected = { option ->
                 onGenreSelected(option.key.ifBlank { null })
             },
+        )
+        if (selectedCatalog?.catalogId != "year") {
+            val anyYear = stringResource(Res.string.vortex_discover_any_year)
+            NuvioDropdownChip(
+                title = stringResource(Res.string.vortex_discover_release_year),
+                label = selectedYear?.toString() ?: anyYear,
+                selectedKey = selectedYear?.toString().orEmpty(),
+                options = listOf(NuvioDropdownOption("", anyYear)) +
+                    years.map { year -> NuvioDropdownOption(year.toString(), year.toString()) },
+                enabled = years.isNotEmpty(),
+                onSelected = { option -> onYearSelected(option.key.toIntOrNull()) },
+            )
+        }
+        NuvioDropdownChip(
+            title = stringResource(Res.string.vortex_discover_sort),
+            label = stringResource(sort.label),
+            selectedKey = sort.name,
+            options = DiscoverSort.entries.map { option -> NuvioDropdownOption(option.name, stringResource(option.label)) },
+            onSelected = { option -> onSortSelected(DiscoverSort.valueOf(option.key)) },
         )
     }
 }

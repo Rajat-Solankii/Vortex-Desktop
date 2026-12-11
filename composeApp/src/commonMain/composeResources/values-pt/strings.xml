@@ -1802,7 +1802,7 @@
     <string name="addon_already_installed">Essa extensão já está instalada.</string>
     <string name="addon_invalid_url">Introduz um URL de extensão válido</string>
     <string name="addon_load_manifest_failed">Não foi possível carregar o manifesto</string>
-    <string name="app_brand_name">Nuvio</string>
+    <string name="app_brand_name">Vortex</string>
     <string name="auth_account_deletion_failed">A eliminação da conta falhou</string>
     <string name="auth_sign_in_failed">O início de sessão falhou</string>
     <string name="auth_sign_out_failed">O encerramento de sessão falhou</string>

@@ -8,8 +8,8 @@ import java.nio.file.Paths
 import kotlin.system.exitProcess
 
 internal actual object AppIconPlatform {
-    actual val isSupported: Boolean = true
-    actual val requiresCloseConfirmation: Boolean = true
+    actual val isSupported: Boolean = false
+    actual val requiresCloseConfirmation: Boolean = false
 
     private val store = DesktopStorage.store("nuvio_app_icon")
     private const val selectedIconKey = "selected_icon"
@@ -44,7 +44,8 @@ internal actual object AppIconPlatform {
             runCatching {
                 Thread.sleep(900)
                 val appHome = System.getProperty("compose.application.home")?.let { Paths.get(it) }
-                val installedLauncher = appHome?.parent?.resolve("Nuvio.exe")
+                val installedLauncher = appHome?.parent?.resolve("Vortex.exe")?.takeIf(Files::isRegularFile)
+                    ?: appHome?.parent?.resolve("Nuvio.exe")
                 val parentLauncher = ProcessHandle.current().parent().orElse(null)?.info()?.command()?.orElse(null)?.let { Paths.get(it) }
                 val currentLauncher = ProcessHandle.current().info().command().orElse(null)?.let { Paths.get(it) }
                 val launcher = sequenceOf(installedLauncher, parentLauncher, currentLauncher).filterNotNull().firstOrNull(Files::isRegularFile)
@@ -52,7 +53,7 @@ internal actual object AppIconPlatform {
                 ProcessBuilder(launcher.toString()).start()
                 exitProcess(0)
             }
-        }, "Nuvio Windows app restart").apply {
+        }, "Vortex Windows app restart").apply {
             isDaemon = false
             start()
         }

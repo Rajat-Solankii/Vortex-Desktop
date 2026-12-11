@@ -1789,7 +1789,7 @@
     <string name="addon_already_installed">該附加元件已安裝。</string>
     <string name="addon_invalid_url">請輸入有效的附加元件 URL</string>
     <string name="addon_load_manifest_failed">無法載入 manifest</string>
-    <string name="app_brand_name">Nuvio</string>
+    <string name="app_brand_name">Vortex</string>
     <string name="auth_account_deletion_failed">帳戶刪除失敗</string>
     <string name="auth_sign_in_failed">登入失敗</string>
     <string name="auth_sign_out_failed">登出失敗</string>

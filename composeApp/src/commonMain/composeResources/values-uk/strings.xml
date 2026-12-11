@@ -1788,7 +1788,7 @@
     <string name="addon_already_installed">Цей аддон уже встановлено.</string>
     <string name="addon_invalid_url">Введіть дійсний URL аддона</string>
     <string name="addon_load_manifest_failed">Не вдалося завантажити маніфест</string>
-    <string name="app_brand_name">Nuvio</string>
+    <string name="app_brand_name">Vortex</string>
     <string name="auth_account_deletion_failed">Не вдалося видалити обліковий запис</string>
     <string name="auth_sign_in_failed">Помилка входу</string>
     <string name="auth_sign_out_failed">Помилка виходу</string>

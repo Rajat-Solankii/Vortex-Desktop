@@ -148,6 +148,8 @@ internal fun PlayerScreenContent(args: PlayerScreenArgs) {
         derivedStateOf {
             runtime.errorMessage == null &&
                 (runtime.playbackSnapshot.isPlaying ||
+                    runtime.webFallbackEmbedUrl != null ||
+                    runtime.isExtractingStream ||
                     (runtime.shouldPlay && runtime.playbackSnapshot.isLoading))
         }
     }
@@ -254,9 +256,13 @@ internal fun PlayerScreenContent(args: PlayerScreenArgs) {
         }
         runtime.resetIdentityStateIfNeeded()
 
+        if (runtime.isPlayerFullscreen) {
+            LockPlayerToLandscape()
+            HidePlayerSystemBars()
+        }
         EnterImmersivePlayerMode(keepScreenAwake = keepScreenAwake)
         ManagePlayerPictureInPicture(
-            isPlaying = isPlaying,
+            isPlaying = isPlaying || runtime.webFallbackEmbedUrl != null,
             videoSize = videoSize,
         )
         runtime.BindPlayerRuntimeEffects()

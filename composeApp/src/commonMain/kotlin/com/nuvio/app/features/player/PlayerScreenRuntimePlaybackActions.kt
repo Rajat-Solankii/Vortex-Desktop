@@ -1,16 +1,22 @@
 package com.nuvio.app.features.player
 
+import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.features.addons.AddonEventDispatcher
 import com.nuvio.app.features.addons.AddonPlayerAction
 import com.nuvio.app.features.addons.AddonPlayerEventTarget
+import com.nuvio.app.features.downloads.DownloadEnqueueResult
+import com.nuvio.app.features.downloads.DownloadsRepository
 import com.nuvio.app.features.servers.ServerItemRef
 import com.nuvio.app.features.servers.ServerStreams
+import com.nuvio.app.features.streams.StreamItem
+import com.nuvio.app.features.streams.StreamProxyHeaders
 import com.nuvio.app.features.tmdb.TmdbService
 import com.nuvio.app.features.tracking.TrackingMediaReference
 import com.nuvio.app.features.tracking.TrackingScrobbleAction
 import com.nuvio.app.features.tracking.TrackingScrobbleCoordinator
 import com.nuvio.app.features.tracking.TrackingScrobbleEvent
 import com.nuvio.app.features.tracking.buildTrackingMediaReference
+import com.nuvio.app.features.vortex.VortexMediaExtractor
 import com.nuvio.app.features.watchprogress.WatchProgressClock
 import com.nuvio.app.features.watchprogress.WatchProgressPlaybackSession
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
@@ -24,6 +30,41 @@ import nuvio.composeapp.generated.resources.player_engine_switching_automatic_me
 import nuvio.composeapp.generated.resources.player_engine_switching_manual_message
 import kotlin.math.abs
 import kotlin.time.TimeSource
+
+internal fun PlayerScreenRuntime.downloadCurrentSource() {
+    if (isExtractingStream || VortexMediaExtractor.isResolvableUrl(activeSourceUrl) || activeSourceUrl.isBlank()) {
+        NuvioToastController.show("Choose a source and wait for it to finish connecting.")
+        return
+    }
+    if (activeSourceAudioUrl != null || activeTorrentInfoHash != null) {
+        NuvioToastController.show(DownloadEnqueueResult.UnsupportedFormat.toastMessage())
+        return
+    }
+    val stream = activeStream ?: StreamItem(addonName = activeProviderName, addonId = activeProviderAddonId.orEmpty())
+    val result = DownloadsRepository.enqueueFromStream(
+        contentType = contentType ?: parentMetaType,
+        videoId = activeVideoId ?: parentMetaId,
+        parentMetaId = parentMetaId,
+        parentMetaType = parentMetaType,
+        title = title,
+        logo = logo,
+        poster = poster,
+        background = background,
+        seasonNumber = activeSeasonNumber,
+        episodeNumber = activeEpisodeNumber,
+        episodeTitle = activeEpisodeTitle,
+        episodeThumbnail = activeEpisodeThumbnail,
+        stream = stream.copy(
+            url = activeSourceUrl,
+            streamType = activeStreamType,
+            externalSubtitles = externalSubtitles,
+            behaviorHints = stream.behaviorHints.copy(
+                proxyHeaders = StreamProxyHeaders(request = activeSourceHeaders, response = activeSourceResponseHeaders),
+            ),
+        ),
+    )
+    NuvioToastController.show(result.toastMessage())
+}
 
 internal fun PlayerScreenRuntime.finishTimelineScrub(positionMs: Long) {
     lastManualSkipSeekPositions = playbackSnapshot.positionMs to positionMs
@@ -67,6 +108,7 @@ internal val PlayerScreenRuntime.activePlaybackKey: PlaybackKey
         seasonNumber = activeSeasonNumber,
         episodeNumber = activeEpisodeNumber,
         playbackEngine = playbackEngineOverride,
+        retryNonce = retryNonce,
     )
 
 internal val PlayerScreenRuntime.sourcePlaybackKey: PlaybackKey
@@ -151,6 +193,9 @@ internal fun PlayerScreenRuntime.resetIdentityStateIfNeeded() {
     val identity = activePlaybackKey
     if (lastResetPlaybackIdentity != identity) {
         lastResetPlaybackIdentity = identity
+        if (VortexMediaExtractor.isResolvableUrl(activeSourceUrl)) {
+            activeVortexEmbedUrl = activeSourceUrl
+        }
         shouldPlay = true
         initialLoadCompleted = false
         speedBoostRestoreSpeed = null
@@ -163,9 +208,20 @@ internal fun PlayerScreenRuntime.resetIdentityStateIfNeeded() {
         resetTrackSelectionState()
     }
 
+    val serverAttemptsIdentity = "$parentMetaType:$parentMetaId:$activeVideoId:$activeSeasonNumber:$activeEpisodeNumber"
+    if (serverAttemptsVideoIdentity != serverAttemptsIdentity) {
+        serverAttemptsVideoIdentity = serverAttemptsIdentity
+        triedVortexServers.clear()
+        triedAnilumosUrls.clear()
+        errorNextServerTriedUrls.clear()
+        errorNextServerTriedKeys.clear()
+    }
     val videoIdentity = "$identity:$activeVideoId:$activeSeasonNumber:$activeEpisodeNumber"
     if (lastResetVideoIdentity != videoIdentity) {
         lastResetVideoIdentity = videoIdentity
+        if (VortexMediaExtractor.isResolvableUrl(activeSourceUrl)) {
+            activeVortexEmbedUrl = activeSourceUrl
+        }
         hasRequestedScrobbleStartForCurrentItem = false
         scrobbleStartRequestGeneration = 0L
         pendingSeekScrobbleRestart = false
@@ -418,9 +474,37 @@ internal fun PlayerScreenRuntime.resendAddonPlayerStateAfterSeek() {
     emitAddonPlayerEvent(action)
 }
 
+internal fun shouldPersistWatchProgress(
+    isExtractingStream: Boolean,
+    activeSourceUrl: String?,
+    webFallbackEmbedUrl: String?,
+    positionMs: Long,
+    initialLoadCompleted: Boolean,
+    isEnded: Boolean = false,
+): Boolean {
+    if (isExtractingStream) return false
+    val url = activeSourceUrl?.trim().orEmpty()
+    if (webFallbackEmbedUrl == null && url.isBlank()) return false
+    if (VortexMediaExtractor.isResolvableUrl(url)) return false
+    if (positionMs <= 0L && (!initialLoadCompleted || !isEnded)) return false
+    return true
+}
+
 internal fun PlayerScreenRuntime.flushWatchProgress(
     scrobbleAction: TrackingScrobbleAction = TrackingScrobbleAction.STOP,
 ) {
+    if (
+        !shouldPersistWatchProgress(
+            isExtractingStream = isExtractingStream,
+            activeSourceUrl = activeSourceUrl,
+            webFallbackEmbedUrl = webFallbackEmbedUrl,
+            positionMs = playbackSnapshot.positionMs,
+            initialLoadCompleted = initialLoadCompleted,
+            isEnded = playbackSnapshot.isEnded,
+        )
+    ) {
+        return
+    }
     when (scrobbleAction) {
         TrackingScrobbleAction.PAUSE -> emitTrackingScrobblePause()
         TrackingScrobbleAction.STOP -> emitStopScrobbleForCurrentProgress()
@@ -492,6 +576,18 @@ internal fun PlayerScreenRuntime.scheduleProgressSyncAfterSeek() {
 }
 
 internal fun PlayerScreenRuntime.persistPlaybackProgressTick() {
+    if (
+        !shouldPersistWatchProgress(
+            isExtractingStream = isExtractingStream,
+            activeSourceUrl = activeSourceUrl,
+            webFallbackEmbedUrl = webFallbackEmbedUrl,
+            positionMs = playbackSnapshot.positionMs,
+            initialLoadCompleted = initialLoadCompleted,
+            isEnded = playbackSnapshot.isEnded,
+        )
+    ) {
+        return
+    }
     val now = WatchProgressClock.nowEpochMs()
     if (now - lastProgressPersistEpochMs < PlaybackProgressPersistIntervalMs) return
     lastProgressPersistEpochMs = now

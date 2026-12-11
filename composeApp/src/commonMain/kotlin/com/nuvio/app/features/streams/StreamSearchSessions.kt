@@ -1,6 +1,8 @@
 package com.nuvio.app.features.streams
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.features.addons.VORTEX_PLAYBACK
+import com.nuvio.app.features.addons.VortexPlaybackAddon
 import com.nuvio.app.features.addons.buildAddonResourceUrl
 import com.nuvio.app.features.addons.fetchAddonResponseText
 import com.nuvio.app.features.debrid.LocalDebridAvailabilityService
@@ -52,6 +54,7 @@ internal class StreamSearchTargets(
     val usenetSource: UsenetStreamSource? = null,
     /** The debrid account streams are checked with, as the checked streams are kept with the search. */
     val debridConfiguration: String = LocalDebridAvailabilityService.cacheCheckConfiguration(),
+    val deferVortexPlayback: Boolean = false,
 ) {
     val totalTasks: Int
         get() = streamAddons.size + serverSources.size + pluginProviderGroups.sumOf { it.scrapers.size } +
@@ -60,7 +63,15 @@ internal class StreamSearchTargets(
     /** Changes whenever the queried sources or the debrid account change, so a search for an older setup is not reused. */
     val sourceConfiguration: String
         get() = buildList {
-            streamAddons.forEach { add("addon:${it.addonId}") }
+            streamAddons.forEach { addon ->
+                val targetSuffix = if (addon.streamVideoId.isNotBlank() && addon.streamVideoId != videoId) {
+                    ":${addon.streamType}:${addon.streamVideoId}"
+                } else {
+                    ""
+                }
+                add("addon:${addon.addonId}$targetSuffix")
+                if (deferVortexPlayback && addon.manifestUrl == VORTEX_PLAYBACK) add("vortex:player")
+            }
             serverSources.forEach { add("server:${it.addonId}") }
             usenetSource?.let { add("usenet:${it.configurationKey}") }
             pluginProviderGroups.forEach { group ->
@@ -239,11 +250,28 @@ private fun CoroutineScope.launchStreamSearchTasks(
     val log = Logger.withTag("StreamSearch")
     targets.streamAddons.forEach { addon ->
         launch {
+            if (addon.manifestUrl == VORTEX_PLAYBACK) {
+                if (targets.deferVortexPlayback) {
+                    val streams = VortexPlaybackAddon.playerSources(targets.type, targets.videoId, targets.season, targets.episode)
+                    onCompletion(StreamLoadCompletion.Addon(AddonStreamGroup(addon.addonName, addon.addonId, streams)))
+                    return@launch
+                }
+                VortexPlaybackAddon.streamUpdates(targets.type, targets.videoId).collect { update ->
+                    val streams = StreamParser.parse(update.payload, addon.addonName, addon.addonId, addon.manifest.logoUrl)
+                    onCompletion(
+                        StreamLoadCompletion.Addon(
+                            AddonStreamGroup(addon.addonName, addon.addonId, streams, isLoading = update.isLoading),
+                        ),
+                    )
+                }
+                return@launch
+            }
+
             val url = buildAddonResourceUrl(
                 manifestUrl = addon.manifest.transportUrl,
                 resource = "stream",
-                type = targets.type,
-                id = targets.videoId,
+                type = addon.streamType.ifBlank { targets.type },
+                id = addon.streamVideoId.ifBlank { targets.videoId },
             )
             log.d { "Fetching streams from: $url" }
             val group = runCatchingUnlessCancelled {
@@ -253,7 +281,9 @@ private fun CoroutineScope.launchStreamSearchTasks(
                     addonName = addon.addonName,
                     addonId = addon.addonId,
                     addonLogo = addon.manifest.logoUrl,
-                )
+                ).filterNot { stream ->
+                    com.nuvio.app.features.addons.PenguPlaySource.isPromoStream(addon.addonId, stream)
+                }
             }.fold(
                 onSuccess = { streams ->
                     log.d { "Got ${streams.size} streams from ${addon.addonName}" }

@@ -18,6 +18,10 @@ import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.StreamLinkCacheRepository
 import com.nuvio.app.features.streams.YouTubeStreamResolver
 import com.nuvio.app.features.usenet.UsenetPlayback
+import com.nuvio.app.features.vortex.AnilumosAnimeBackend
+import com.nuvio.app.features.vortex.VortexBuiltinAddon
+import com.nuvio.app.features.vortex.VortexMediaExtractor
+import com.nuvio.app.features.vortex.VortexServers
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.features.watchprogress.buildPlaybackVideoId
@@ -254,8 +258,15 @@ internal fun PlayerScreenRuntime.switchToP2pSourceStream(stream: StreamItem) {
         pendingP2pSwitch = PendingPlayerP2pSwitch(stream = stream, episode = null, isAutoPlay = false)
         return
     }
-    val currentPositionMs = playbackSnapshot.positionMs.coerceAtLeast(0L)
+    val currentPositionMs = preservePlaybackPositionForSourceSwitch()
     flushWatchProgress()
+    vortexExtractionJob?.cancel()
+    vortexExtractionJob = null
+    isExtractingStream = false
+    extractionServerLabel = null
+    clearWebEmbedFallback()
+    errorMessage = null
+    audioOnlyFallbackAvailable = false
     stopActiveP2pStream()
     // A newer engine session has already replaced it; otherwise the source it played is left.
     UsenetPlayback.release(activeSourceUrl)
@@ -290,7 +301,7 @@ internal fun PlayerScreenRuntime.switchToP2pSourceStream(stream: StreamItem) {
     activeInitialProgressFraction = null
     showSourcesPanel = false
     controlsVisible = true
-    PlayerStreamsRepository.pauseSearchForPlayback()
+    PlayerStreamsRepository.pauseScrapersOnlyForPlayback()
 }
 
 internal fun PlayerScreenRuntime.switchToP2pEpisodeStream(
@@ -372,28 +383,49 @@ internal fun PlayerScreenRuntime.switchToSource(
     if (openExternalSourceUrl(stream)) return
     val url = stream.playableDirectUrl ?: return
     val sourceIdentityKey = stream.playerSourceIdentityKey()
-    if (url == activeSourceUrl) {
+    val isResolvable = VortexMediaExtractor.isResolvableUrl(url)
+    if (url == activeSourceUrl && !isResolvable) {
         activeSourceIdentityKey = sourceIdentityKey ?: activeSourceIdentityKey
         return
     }
-    val currentPositionMs = playbackSnapshot.positionMs.coerceAtLeast(0L)
+    if (isResolvable &&
+        url == activeVortexEmbedUrl &&
+        !isExtractingStream &&
+        errorMessage == null &&
+        webFallbackEmbedUrl == null &&
+        !VortexMediaExtractor.isResolvableUrl(activeSourceUrl)
+    ) {
+        activeSourceIdentityKey = sourceIdentityKey ?: activeSourceIdentityKey
+        showSourcesPanel = false
+        return
+    }
+    preservePlaybackPositionForSourceSwitch()
     flushWatchProgress()
+    vortexExtractionJob?.cancel()
+    vortexExtractionJob = null
+    clearWebEmbedFallback()
+    errorMessage = null
+    audioOnlyFallbackAvailable = false
     stopActiveP2pStream()
     // A newer engine session has already replaced it; otherwise the source it played is left.
     UsenetPlayback.release(activeSourceUrl)
+    activeTorrentInfoHash = null
+    activeTorrentFileIdx = null
+    activeTorrentFilename = null
+    activeTorrentTrackers = emptyList()
+    p2pResolvedSourceUrl = null
     val currentVideoId = activeVideoId
-    if (saveForReuse && playerSettingsUiState.streamReuseLastLinkEnabled && currentVideoId != null) {
+    if (!isResolvable && saveForReuse && playerSettingsUiState.streamReuseLastLinkEnabled && currentVideoId != null) {
         saveDirectStreamForReuse(stream, url, currentVideoId, activeSeasonNumber, activeEpisodeNumber)
     }
     externalSubtitles = stream.externalSubtitles
-    activeSourceUrl = url
     activeSourceAudioUrl = null
     activeSourceHeaders = sanitizePlaybackHeaders(stream.behaviorHints.proxyHeaders?.request)
     activeSourceResponseHeaders = sanitizePlaybackResponseHeaders(stream.behaviorHints.proxyHeaders?.response)
     activeStreamType = stream.streamType
     activeSourceIdentityKey = sourceIdentityKey
     activeSourceFilename = stream.behaviorHints.filename
-    activeStreamTitle = stream.streamLabel
+    activeStreamTitle = if (isResolvable) stream.displayServerLabel() else stream.streamLabel
     activeStreamSubtitle = stream.streamSubtitle
     activeStreamFilename = streamPlaybackFilename(stream, url)
     activeProviderName = stream.addonName
@@ -403,11 +435,24 @@ internal fun PlayerScreenRuntime.switchToSource(
     activeSubtitleExtras = SubtitleRequestExtras.from(stream.behaviorHints, url)
     currentStreamFilename = stream.behaviorHints.filename
     currentStreamInfoHash = stream.infoHash
-    activeInitialPositionMs = currentPositionMs
-    activeInitialProgressFraction = null
     showSourcesPanel = false
     controlsVisible = true
-    PlayerStreamsRepository.pauseSearchForPlayback()
+    if (isResolvable) {
+        activeVortexEmbedUrl = url
+        isExtractingStream = true
+        extractionServerLabel = stream.displayServerLabel()
+        if (activeSourceUrl == url) {
+            retryNonce += 1
+        } else {
+            activeSourceUrl = url
+        }
+    } else {
+        isExtractingStream = false
+        extractionServerLabel = null
+        activeVortexEmbedUrl = stream.externalUrl?.takeIf { VortexMediaExtractor.isResolvableUrl(it) }
+        activeSourceUrl = url
+    }
+    PlayerStreamsRepository.pauseScrapersOnlyForPlayback()
 }
 
 /**
@@ -478,15 +523,37 @@ internal fun PlayerScreenRuntime.switchToEpisodeStream(
     countEpisodeSwitch(isAutoPlay)
     resetEpisodePanelAndNextEpisodeState()
     flushWatchProgress()
+    vortexExtractionJob?.cancel()
+    vortexExtractionJob = null
+    clearWebEmbedFallback()
+    errorMessage = null
+    audioOnlyFallbackAvailable = false
+    triedVortexServers.clear()
+    triedAnilumosUrls.clear()
     stopActiveP2pStream()
     // A newer engine session has already replaced it; otherwise the source it played is left.
     UsenetPlayback.release(activeSourceUrl)
+    activeTorrentInfoHash = null
+    activeTorrentFileIdx = null
+    activeTorrentFilename = null
+    activeTorrentTrackers = emptyList()
+    p2pResolvedSourceUrl = null
     val epVideoId = episode.id
     val resume = serverResumeMs?.let { EpisodeResume(positionMs = it, fraction = null) } ?: resolveEpisodeResume(epVideoId, episode)
-    if (saveForReuse && playerSettingsUiState.streamReuseLastLinkEnabled) {
+    val isResolvable = VortexMediaExtractor.isResolvableUrl(url)
+    if (!isResolvable && saveForReuse && playerSettingsUiState.streamReuseLastLinkEnabled) {
         saveDirectStreamForReuse(stream, url, epVideoId, episode.season, episode.episode)
     }
     externalSubtitles = stream.externalSubtitles
+    if (isResolvable) {
+        activeVortexEmbedUrl = url
+        isExtractingStream = true
+        extractionServerLabel = stream.displayServerLabel()
+    } else {
+        isExtractingStream = false
+        extractionServerLabel = null
+        activeVortexEmbedUrl = stream.externalUrl?.takeIf { VortexMediaExtractor.isResolvableUrl(it) }
+    }
     activeSourceUrl = url
     restartSourceFallback(url, autoSelection)
     activeSourceAudioUrl = null
@@ -506,9 +573,21 @@ internal fun PlayerScreenRuntime.switchToDownloadedEpisode(
     countEpisodeSwitch(isAutoPlay)
     resetEpisodePanelAndNextEpisodeState()
     flushWatchProgress()
+    vortexExtractionJob?.cancel()
+    vortexExtractionJob = null
+    isExtractingStream = false
+    extractionServerLabel = null
+    clearWebEmbedFallback()
+    errorMessage = null
+    audioOnlyFallbackAvailable = false
     stopActiveP2pStream()
     // A newer engine session has already replaced it; otherwise the source it played is left.
     UsenetPlayback.release(activeSourceUrl)
+    activeTorrentInfoHash = null
+    activeTorrentFileIdx = null
+    activeTorrentFilename = null
+    activeTorrentTrackers = emptyList()
+    p2pResolvedSourceUrl = null
 
     val fallbackVideoId = buildPlaybackVideoId(
         parentMetaId = parentMetaId,
@@ -619,14 +698,16 @@ internal fun PlayerScreenRuntime.playNextEpisode(automatic: Boolean = false) {
 }
 
 internal fun PlayerScreenRuntime.openSourcesPanel() {
-    val vid = activeVideoId ?: return
-    PlayerStreamsRepository.loadSources(
-        type = contentType ?: parentMetaType,
-        parentMetaId = parentMetaId,
-        videoId = vid,
-        season = activeSeasonNumber,
-        episode = activeEpisodeNumber,
-    )
+    val vid = activeVideoId
+    if (vid != null) {
+        PlayerStreamsRepository.loadSources(
+            type = contentType ?: parentMetaType,
+            parentMetaId = parentMetaId,
+            videoId = vid,
+            season = activeSeasonNumber,
+            episode = activeEpisodeNumber,
+        )
+    }
     showSourcesPanel = true
     showEpisodesPanel = false
     showChaptersPanel = false
@@ -746,5 +827,128 @@ internal fun PlayerScreenRuntime.saveDirectStreamForReuse(
         addonLogo = stream.addonLogo,
         streamDescription = stream.streamSubtitle,
         clearKeys = stream.behaviorHints.clearKeys,
+    )
+}
+
+internal fun PlayerScreenRuntime.switchToPortraitEpisode(episode: MetaVideo) {
+    if (episode.season == activeSeasonNumber && episode.episode == activeEpisodeNumber &&
+        episode.id == activeVideoId && errorMessage == null
+    ) {
+        return
+    }
+    if (
+        selectDownloadedEpisodeForPlayback(
+            parentMetaId = parentMetaId,
+            episode = episode,
+            onDownloadedEpisodeSelected = { item, video -> switchToDownloadedEpisode(item, video) },
+        )
+    ) {
+        return
+    }
+    val embeddedPlayable = episode.streams.firstOrNull { !it.playableDirectUrl.isNullOrBlank() }
+    if (embeddedPlayable != null) {
+        switchToEpisodeStream(embeddedPlayable, episode)
+        return
+    }
+
+    countEpisodeSwitch(isAutoPlay = false)
+    resetEpisodePanelAndNextEpisodeState()
+    flushWatchProgress()
+    vortexExtractionJob?.cancel()
+    vortexExtractionJob = null
+    clearWebEmbedFallback()
+    errorMessage = null
+    audioOnlyFallbackAvailable = false
+    triedVortexServers.clear()
+    triedAnilumosUrls.clear()
+    stopActiveP2pStream()
+    UsenetPlayback.release(activeSourceUrl)
+    activeTorrentInfoHash = null
+    activeTorrentFileIdx = null
+    activeTorrentFilename = null
+    activeTorrentTrackers = emptyList()
+    p2pResolvedSourceUrl = null
+
+    val epVideoId = episode.id
+    val resume = resolveEpisodeResume(epVideoId, episode)
+    val mediaType = contentType ?: parentMetaType
+    val anilistTarget = AnilumosAnimeBackend.parseAnilistTarget(
+        videoId = epVideoId,
+        parentMetaId = parentMetaId,
+        episode = episode.episode,
+    )
+    val preferredVortexServer = VortexServers.serverFor(activeVortexEmbedUrl ?: activeSourceUrl)
+        ?: VortexServers.preferredServer
+    val vortexTarget = if (anilistTarget == null) {
+        VortexServers.targetFromVideoId(epVideoId, mediaType)
+            ?: VortexServers.targetFromVideoId(parentMetaId, mediaType)?.copy(
+                isSeries = true,
+                season = episode.season ?: 1,
+                episode = episode.episode ?: 1,
+            )
+    } else {
+        null
+    }
+
+    val nextUrl: String
+    val serverDisplayName: String
+    val provider: String
+    if (anilistTarget != null) {
+        nextUrl = AnilumosAnimeBackend.autoStreamUrl(anilistTarget.anilistId, anilistTarget.episode)
+        serverDisplayName = AnilumosAnimeBackend.displayNameForStreamUrl(nextUrl) ?: "Vortex Anime"
+        provider = "Anilumos"
+    } else if (vortexTarget != null) {
+        val chosenSource = VortexServers.sourcesFor(vortexTarget)
+            .firstOrNull { it.server == preferredVortexServer }
+            ?: VortexServers.preferredSource(vortexTarget)
+        nextUrl = chosenSource.url
+        serverDisplayName = chosenSource.server.displayName
+        provider = VortexBuiltinAddon.NAME
+    } else {
+        nextUrl = VortexMediaExtractor.PENDING_EXTRACT_URL
+        serverDisplayName = preferredVortexServer.displayName
+        provider = VortexBuiltinAddon.NAME
+    }
+
+    externalSubtitles = emptyList()
+    activeSourceAudioUrl = null
+    activeSourceHeaders = emptyMap()
+    activeSourceResponseHeaders = emptyMap()
+    activeStreamType = null
+    activeSourceIdentityKey = null
+    activeSourceFilename = null
+    activeStreamTitle = serverDisplayName
+    activeStreamSubtitle = episode.title.takeIf { it.isNotBlank() }
+    activeStreamFilename = null
+    activeProviderName = provider
+    activeProviderAddonId = VortexBuiltinAddon.ADDON_ID
+    activeStream = null
+    currentStreamBingeGroup = null
+    activeSubtitleExtras = null
+    currentStreamFilename = null
+    currentStreamInfoHash = null
+    activeSeasonNumber = episode.season
+    activeEpisodeNumber = episode.episode
+    activeEpisodeTitle = episode.title
+    activeEpisodeThumbnail = episode.thumbnail
+    activePauseDescription = episode.overview
+    activeVideoId = epVideoId
+    activeInitialPositionMs = resume.positionMs
+    activeInitialProgressFraction = resume.fraction
+    activeVortexEmbedUrl = nextUrl
+    isExtractingStream = true
+    extractionServerLabel = serverDisplayName
+    controlsVisible = true
+    if (activeSourceUrl == nextUrl) {
+        retryNonce += 1
+    } else {
+        activeSourceUrl = nextUrl
+    }
+    PlayerStreamsRepository.loadSources(
+        type = mediaType,
+        parentMetaId = parentMetaId,
+        videoId = epVideoId,
+        season = episode.season,
+        episode = episode.episode,
     )
 }

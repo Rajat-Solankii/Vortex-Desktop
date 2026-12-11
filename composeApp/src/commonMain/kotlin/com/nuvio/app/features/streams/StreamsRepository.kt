@@ -92,6 +92,8 @@ object StreamsRepository {
         } else {
             PluginsUiState(pluginsEnabled = false)
         }
+        AddonRepository.retryMissingEnabledManifests()
+        val currentAddons = AddonRepository.uiState.value.addons
         val requestToken = requestToken(
             type = type,
             videoId = videoId,
@@ -99,7 +101,7 @@ object StreamsRepository {
             episode = episode,
             manualSelection = manualSelection,
         )
-        val requestKey = "$requestToken::pluginsGrouped=${pluginUiState.groupStreamsByRepository}"
+        val requestKey = "$requestToken::pluginsGrouped=${pluginUiState.groupStreamsByRepository}::${currentAddons.streamAddonsSignature()}"
         val currentState = _uiState.value
         if (
             !forceRefresh &&
@@ -179,7 +181,7 @@ object StreamsRepository {
         val isNativeServerRequest = ServerStreams.isNativeRequest(videoId)
         val serverSources = ServerStreams.sources(type, videoId, season, episode, forceRefresh)
         val preferredGroupIds = serverSources.filter { it.preferred }.mapTo(mutableSetOf()) { it.addonId }
-        val installedAddons = if (isNativeServerRequest) emptyList() else AddonRepository.uiState.value.addons.enabledAddons()
+        val installedAddons = if (isNativeServerRequest) emptyList() else currentAddons.enabledAddons()
         val pluginScrapers = if (AppFeaturePolicy.pluginsEnabled && !isNativeServerRequest) {
             PluginRepository.getEnabledScrapersForType(type)
         } else {
@@ -202,9 +204,9 @@ object StreamsRepository {
             return
         }
 
-        val streamAddons = installedAddons
+        val syncStreamAddons = installedAddons
             .mapNotNull { addon ->
-                val manifest = addon.manifest ?: return@mapNotNull null
+                val manifest = addon.effectiveStreamManifest() ?: return@mapNotNull null
                 if (!manifest.supportsStream(type, videoId)) return@mapNotNull null
 
                 InstalledStreamAddonTarget(
@@ -214,10 +216,15 @@ object StreamsRepository {
                     manifestUrl = addon.manifestUrl,
                 )
             }
+        val mayNeedAsyncCompatResolution = !isNativeServerRequest && installedAddons.any { addon ->
+            val manifest = addon.effectiveStreamManifest()
+            manifest == null || (!manifest.supportsStream(type, videoId) &&
+                (videoId.startsWith("anilist:", true) || videoId.startsWith("tmdb:", true) || type.equals("anime", true)))
+        }
 
-        log.d { "Found ${streamAddons.size} addons for stream type=$type id=$videoId" }
+        log.d { "Found ${syncStreamAddons.size} addons for stream type=$type id=$videoId" }
 
-        if (streamAddons.isEmpty() && pluginProviderGroups.isEmpty() && serverSources.isEmpty() && usenetSource == null) {
+        if (syncStreamAddons.isEmpty() && !mayNeedAsyncCompatResolution && pluginProviderGroups.isEmpty() && serverSources.isEmpty() && usenetSource == null) {
             _uiState.value = StreamsUiState(
                 requestToken = requestToken,
                 isAnyLoading = false,
@@ -227,25 +234,13 @@ object StreamsRepository {
             return
         }
 
-        // Initialise loading placeholders
-        val searchTargets = StreamSearchTargets(
-            type = type,
-            videoId = videoId,
-            season = season,
-            episode = episode,
-            streamAddons = streamAddons,
-            serverSources = serverSources,
-            pluginProviderGroups = pluginProviderGroups,
-            usenetSource = usenetSource,
-        )
-        // Built-in Usenet is listed where it was placed among the addons, and counts as one for auto-play.
-        val installedAddonOrder = BuiltInUsenetOrder.sourceOrder(
-            addonNames = streamAddons.map { it.addonName },
-            addonUrls = streamAddons.map { it.manifestUrl },
+        val syncAddonOrder = BuiltInUsenetOrder.sourceOrder(
+            addonNames = syncStreamAddons.map { it.addonName },
+            addonUrls = syncStreamAddons.map { it.manifestUrl },
             usenetName = usenetSource?.addonName,
             addonsAbove = UsenetRepository.sources().addonsAbove,
         )
-        val initialGroups = StreamAutoPlaySelector.orderAddonStreams(streamAddons.map { addon ->
+        val initialGroups = StreamAutoPlaySelector.orderAddonStreams(syncStreamAddons.map { addon ->
             AddonStreamGroup(
                 addonName = addon.addonName,
                 addonId = addon.addonId,
@@ -260,8 +255,8 @@ object StreamsRepository {
                 isLoading = true,
             )
         } + serverSources.map { it.loadingGroup() } + listOfNotNull(usenetSource?.loadingGroup()),
-            installedAddonOrder, preferredGroupIds)
-        val isInitiallyLoading = initialGroups.any { it.isLoading }
+            syncAddonOrder, preferredGroupIds)
+        val isInitiallyLoading = initialGroups.any { it.isLoading } || mayNeedAsyncCompatResolution
         _uiState.value = StreamsUiState(
             requestToken = requestToken,
             groups = initialGroups,
@@ -274,6 +269,70 @@ object StreamsRepository {
         )
 
         activeJob = scope.launch {
+            if (mayNeedAsyncCompatResolution) {
+                AddonRepository.awaitPendingEnabledManifests(timeoutMs = 4_000L)
+            }
+            val effectiveInstalledAddons = if (isNativeServerRequest) emptyList() else AddonRepository.uiState.value.addons.enabledAddons()
+            val streamAddons = resolveCompatibleAddonStreamTargets(
+                addons = effectiveInstalledAddons,
+                type = type,
+                videoId = videoId,
+                parentMetaId = parentMetaId,
+                season = season,
+                episode = episode,
+            )
+            if (streamAddons.isEmpty() && pluginProviderGroups.isEmpty() && serverSources.isEmpty() && usenetSource == null) {
+                _uiState.value = StreamsUiState(
+                    requestToken = requestToken,
+                    isAnyLoading = false,
+                    emptyStateReason = StreamsEmptyStateReason.NoCompatibleAddons,
+                    autoPlayDecided = true,
+                )
+                return@launch
+            }
+            val searchTargets = StreamSearchTargets(
+                type = type,
+                videoId = videoId,
+                season = season,
+                episode = episode,
+                streamAddons = streamAddons,
+                serverSources = serverSources,
+                pluginProviderGroups = pluginProviderGroups,
+                usenetSource = usenetSource,
+            )
+            val installedAddonOrder = BuiltInUsenetOrder.sourceOrder(
+                addonNames = streamAddons.map { it.addonName },
+                addonUrls = streamAddons.map { it.manifestUrl },
+                usenetName = usenetSource?.addonName,
+                addonsAbove = UsenetRepository.sources().addonsAbove,
+            )
+            val resolvedInitialGroups = StreamAutoPlaySelector.orderAddonStreams(streamAddons.map { addon ->
+                AddonStreamGroup(
+                    addonName = addon.addonName,
+                    addonId = addon.addonId,
+                    streams = emptyList(),
+                    isLoading = true,
+                )
+            } + pluginProviderGroups.map { providerGroup ->
+                AddonStreamGroup(
+                    addonName = providerGroup.addonName,
+                    addonId = providerGroup.addonId,
+                    streams = emptyList(),
+                    isLoading = true,
+                )
+            } + serverSources.map { it.loadingGroup() } + listOfNotNull(usenetSource?.loadingGroup()),
+                installedAddonOrder, preferredGroupIds)
+            activeRequestKey = "$requestToken::pluginsGrouped=${pluginUiState.groupStreamsByRepository}::${AddonRepository.uiState.value.addons.streamAddonsSignature()}"
+            _uiState.update { existing ->
+                val byId = existing.groups.associateBy { it.addonId }
+                val merged = resolvedInitialGroups.map { g -> byId[g.addonId] ?: g }
+                val anyLoading = merged.any { it.isLoading }
+                existing.copy(
+                    groups = merged,
+                    activeAddonIds = merged.map { it.addonId }.toSet(),
+                    isAnyLoading = anyLoading,
+                )
+            }
             val pluginRemainingByAddonId = pluginProviderGroups
                 .associate { it.addonId to it.scrapers.size }
                 .toMutableMap()

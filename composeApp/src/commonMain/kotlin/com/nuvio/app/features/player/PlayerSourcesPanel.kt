@@ -1,5 +1,7 @@
 package com.nuvio.app.features.player
 
+import com.nuvio.app.isDesktop
+
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -52,6 +54,8 @@ fun PlayerSourcesPanel(
     PlayerSidePanel(
         visible = visible,
         onDismiss = onDismiss,
+        modal = !isDesktop,
+        animate = !isDesktop,
         modifier = modifier,
     ) {
         Column(

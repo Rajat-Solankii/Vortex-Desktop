@@ -282,6 +282,7 @@ actual suspend fun httpRequestRaw(
     followRedirects: Boolean,
     maxResponseBodyBytes: Int,
     bodyBytes: ByteArray?,
+    requestTimeoutMs: Long,
 ): RawHttpResponse =
     withContext(Dispatchers.IO) {
         val normalizedMethod = method.uppercase()
@@ -311,6 +312,9 @@ actual suspend fun httpRequestRaw(
         }
 
         val call = client.newCall(request)
+        if (requestTimeoutMs > 0L) {
+            call.timeout().timeout(requestTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }
         val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
             if (cause is CancellationException) {
                 call.cancel()

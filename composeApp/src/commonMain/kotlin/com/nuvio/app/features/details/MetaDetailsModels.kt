@@ -13,6 +13,8 @@ data class MetaDetails(
     val logo: String? = null,
     val description: String? = null,
     val releaseInfo: String? = null,
+    /** Full release date (ISO) when the source provides one, e.g. Stremio `released`. */
+    val released: String? = null,
     /** TV: ISO last air date from TMDB (or addon) for year-range display. */
     val lastAirDate: String? = null,
     val status: String? = null,
@@ -40,6 +42,7 @@ data class MetaDetails(
     val links: List<MetaLink> = emptyList(),
     val seasonPosters: Map<Int, String> = emptyMap(),
     val videos: List<MetaVideo> = emptyList(),
+    val tmdbId: Int? = null,
 )
 
 enum class MoreLikeThisSource {

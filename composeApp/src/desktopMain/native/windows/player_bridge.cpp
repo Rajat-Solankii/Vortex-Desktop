@@ -8,6 +8,7 @@
 #include <shlobj.h>
 #include <wrl.h>
 #include <WebView2.h>
+#include <WebView2EnvironmentOptions.h>
 #include <jni.h>
 
 #include <algorithm>
@@ -79,6 +80,8 @@ typedef struct mpv_event {
 }
 
 namespace {
+
+constexpr int MPV_LOG_LEVEL_ERROR = 20;
 
 HMODULE gModule = nullptr;
 constexpr UINT WM_NUVIO_TASK = WM_APP + 0x4E50;
@@ -1887,7 +1890,7 @@ private:
             setMpvOptionStringLocked("demuxer-seekable-cache", "yes");
             setMpvOptionStringLocked(
                 "stream-lavf-o",
-                "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=%23%408,429,500,502,503,504,reconnect_delay_max=15"
+                "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=408,429,500,502,503,504,reconnect_delay_max=15"
             );
             std::string shaderCacheDirectory = mpvShaderCacheDirectory();
             if (!shaderCacheDirectory.empty()) {
@@ -3238,4 +3241,1788 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setSubtitleAppeara
         shadowOffset,
         shadowBlur
     );
+}
+
+namespace {
+
+constexpr int kMaxSnifferSlots = 2;
+constexpr UINT_PTR kSnifferTimerId = 0x534E;
+constexpr UINT kSnifferTimerIntervalMs = 100;
+constexpr long long kSnifferSettleMs = 80;
+constexpr UINT WM_EMBED_TASK = WM_APP + 0x4E52;
+constexpr UINT WM_SNIFFER_RUN = WM_APP + 0x4E53;
+
+const wchar_t *kSnifferWindowClass = L"NuvioSnifferHostWindow";
+const wchar_t *kSnifferWorkerWindowClass = L"NuvioSnifferWorkerWindow";
+const wchar_t *kEmbedContainerWindowClass = L"NuvioEmbedContainerWindow";
+const wchar_t *kEmbedMessageWindowClass = L"NuvioEmbedMessageWindow";
+
+std::mutex gSnifferSlotMutex;
+std::condition_variable gSnifferSlotCv;
+bool gSnifferSlotsInUse[kMaxSnifferSlots] = {false, false};
+
+struct SnifferSlotGuard {
+    int slot = -1;
+
+    bool acquire(long long waitTimeoutMs) {
+        std::unique_lock<std::mutex> lock(gSnifferSlotMutex);
+        auto findFree = [&]() -> bool {
+            for (int i = 0; i < kMaxSnifferSlots; ++i) {
+                if (!gSnifferSlotsInUse[i]) {
+                    gSnifferSlotsInUse[i] = true;
+                    slot = i;
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (waitTimeoutMs <= 0) {
+            return findFree();
+        }
+        return gSnifferSlotCv.wait_for(lock, std::chrono::milliseconds(waitTimeoutMs), findFree);
+    }
+
+    ~SnifferSlotGuard() {
+        if (slot >= 0 && slot < kMaxSnifferSlots) {
+            {
+                std::lock_guard<std::mutex> lock(gSnifferSlotMutex);
+                gSnifferSlotsInUse[slot] = false;
+            }
+            gSnifferSlotCv.notify_one();
+        }
+    }
+};
+
+std::string snifferHostOf(const std::string &url) {
+    size_t schemeEnd = url.find("://");
+    if (schemeEnd == std::string::npos) return std::string();
+    size_t hostStart = schemeEnd + 3;
+    size_t authorityEnd = url.find_first_of("/?#", hostStart);
+    std::string authority = authorityEnd == std::string::npos
+        ? url.substr(hostStart)
+        : url.substr(hostStart, authorityEnd - hostStart);
+    size_t atPos = authority.rfind('@');
+    if (atPos != std::string::npos) {
+        authority = authority.substr(atPos + 1);
+    }
+    size_t colonPos = authority.find(':');
+    if (colonPos != std::string::npos) {
+        authority = authority.substr(0, colonPos);
+    }
+    return lowerCopy(authority);
+}
+
+bool snifferHostMatches(const std::string &host, const std::string &domain) {
+    if (host == domain) return true;
+    if (host.size() <= domain.size() + 1) return false;
+    size_t offset = host.size() - domain.size();
+    return host[offset - 1] == '.' && host.compare(offset, domain.size(), domain) == 0;
+}
+
+bool snifferEndsWith(const std::string &value, const std::string &suffix) {
+    if (value.size() < suffix.size()) return false;
+    return value.compare(value.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+std::string snifferUrlPathLower(const std::string &url) {
+    std::string lower = lowerCopy(url);
+    size_t end = lower.find_first_of("?#");
+    return end == std::string::npos ? lower : lower.substr(0, end);
+}
+
+bool snifferIsAdUrl(const std::string &url, const std::vector<std::string> &extraBlockedHosts = {}) {
+    std::string lower = lowerCopy(url);
+    static const char *kAdKeywords[] = {
+        "/ads.js", "/advert", "/popunder", "/popup.js", "/track.js", "/analytics.js",
+        "/vast.xml", "banner_id=", "ad_type=", "click_id=", "campaign_id=",
+        "traffic_type=", "affiliate_id=", "/counter.js", "/beacon.js"
+    };
+    for (const char *kw : kAdKeywords) {
+        if (lower.find(kw) != std::string::npos) return true;
+    }
+
+    std::string host = snifferHostOf(url);
+    if (host.empty()) return false;
+
+    static const char *kAdDomains[] = {
+        "doubleclick.net", "googleads.g.doubleclick.net", "adservice.google.com",
+        "pagead2.googlesyndication.com", "googlesyndication.com", "adsterra.com",
+        "popads.net", "popcash.net", "propellerads.com", "monetag.com", "exoclick.com",
+        "adkeeper.co.uk", "adkeeper.com", "counter.yadro.ru", "histats.com",
+        "onclickpredictiv.com", "onclickmega.com", "syndication.exoclick.com",
+        "zeroredirect.com", "betting", "casino", "1xbet", "mostbet", "parimatch",
+        "whomeptoo.com", "ouo.io", "shorte.st", "adnxs.com", "criteo.com",
+        "taboola.com", "outbrain.com", "mgid.com", "revcontent.com", "trafficjunky.net",
+        "tsyndicate.com", "clarium.global", "coinhive.com", "coin-hive.com",
+        "crypto-loot.com", "juicyads.com", "ad-maven.com", "hilltopads.net",
+        "clickadu.com", "adcash.com", "inpagepush.com", "pushame.com",
+        "propu.sh", "pushwelcome.com", "vdo.ai", "llvpn.com", "hai8g.com",
+        "googletagmanager.com", "google-analytics.com"
+    };
+    for (const char *domain : kAdDomains) {
+        if (snifferHostMatches(host, domain) || host.find(domain) != std::string::npos) {
+            return true;
+        }
+    }
+    if (snifferHostMatches(host, "yandex.ru") && lower.find("/ads") != std::string::npos) {
+        return true;
+    }
+    for (const std::string &blocked : extraBlockedHosts) {
+        std::string b = lowerCopy(trim(blocked));
+        if (!b.empty() && (snifferHostMatches(host, b) || host.find(b) != std::string::npos)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool snifferAllowsNavigation(const std::string &targetUrl, const std::string &embedHost, const std::vector<std::string> &extraBlockedHosts) {
+    std::string lower = lowerCopy(targetUrl);
+    if (lower == "about:blank") return true;
+    if (lower.rfind("http://", 0) != 0 && lower.rfind("https://", 0) != 0) return false;
+    if (lower.find("play.google.com/store") != std::string::npos || lower.find("market.android.com") != std::string::npos) {
+        return false;
+    }
+    if (snifferIsAdUrl(targetUrl, extraBlockedHosts)) return false;
+
+    std::string targetHost = snifferHostOf(targetUrl);
+    if (targetHost.empty()) return false;
+    if (!embedHost.empty() && snifferHostMatches(targetHost, embedHost)) return true;
+
+    static const char *kAllowedHosts[] = {
+        "vaplayer.ru", "videasy.net", "player.videasy.net", "nhdapi.com",
+        "tmdb.org", "image.tmdb.org", "nxsha.space", "modiplay.xyz",
+        "primesrc.me", "ythd.org", "vixsrc.to", "vidcore.io", "vidrock.net",
+        "stellarconductornexus.com", "vsembed.com", "vsembed.me", "vsembed.ru",
+        "vidrift.net", "morencius.com", "hanerix.com", "streamhg.com",
+        "earnvids.com", "vidara.to", "filesunny.com"
+    };
+    for (const char *allowed : kAllowedHosts) {
+        if (snifferHostMatches(targetHost, allowed)) return true;
+    }
+    return false;
+}
+
+bool snifferIsSegmentOrStaticAsset(const std::string &url) {
+    std::string lower = lowerCopy(url);
+    std::string path = snifferUrlPathLower(url);
+    static const char *kIgnoredExts[] = {
+        ".ts", ".m4s", ".m4a", ".woff", ".woff2", ".ttf", ".otf",
+        ".js", ".css", ".png", ".jpg", ".jpeg", ".webp", ".gif",
+        ".svg", ".ico", ".wasm", ".map", ".html", ".htm"
+    };
+    for (const char *ext : kIgnoredExts) {
+        if (snifferEndsWith(path, ext)) return true;
+    }
+    if (lower.find("/cdn-cgi/") != std::string::npos ||
+        lower.find("/_next/") != std::string::npos ||
+        lower.find("/__next") != std::string::npos ||
+        lower.find("fonts.googleapis") != std::string::npos ||
+        lower.find("fonts.gstatic") != std::string::npos ||
+        lower.find("dash.akamaized.net/akamai/bbb") != std::string::npos) {
+        return true;
+    }
+    return false;
+}
+
+bool snifferIsSubtitleUrl(const std::string &url) {
+    std::string lower = lowerCopy(url);
+    if (lower.rfind("http://", 0) != 0 && lower.rfind("https://", 0) != 0) return false;
+    std::string path = snifferUrlPathLower(url);
+    if (snifferEndsWith(path, ".vtt") || snifferEndsWith(path, ".srt") ||
+        snifferEndsWith(path, ".ass") || snifferEndsWith(path, ".ssa") ||
+        snifferEndsWith(path, ".ttml")) {
+        return true;
+    }
+    if ((path.find("sub_proxy") != std::string::npos || path.find("subtitle") != std::string::npos) &&
+        (lower.find(".vtt") != std::string::npos || lower.find("%2evtt") != std::string::npos ||
+         lower.find(".srt") != std::string::npos || lower.find("%2esrt") != std::string::npos ||
+         lower.find(".ass") != std::string::npos || lower.find("%2eass") != std::string::npos)) {
+        return true;
+    }
+    return false;
+}
+
+std::string snifferInferStreamType(const std::string &url) {
+    std::string lower = lowerCopy(url);
+    std::string path = snifferUrlPathLower(url);
+    if (snifferEndsWith(path, ".m3u8") || lower.find(".m3u8") != std::string::npos ||
+        snifferEndsWith(path, "/master.txt") || snifferEndsWith(path, "/playlist.txt") ||
+        (path.find("/playlist/") != std::string::npos && lower.find("token=") != std::string::npos)) {
+        return "hls";
+    }
+    if (snifferEndsWith(path, ".mpd") || lower.find(".mpd") != std::string::npos) {
+        return "dash";
+    }
+    if (snifferEndsWith(path, ".mp4") || snifferEndsWith(path, ".m4v") ||
+        snifferEndsWith(path, ".mkv") || snifferEndsWith(path, ".webm")) {
+        return "mp4";
+    }
+    return std::string();
+}
+
+bool snifferIsStreamUrl(const std::string &url) {
+    std::string lower = lowerCopy(url);
+    if (lower.rfind("http://", 0) != 0 && lower.rfind("https://", 0) != 0) return false;
+    if (snifferIsSegmentOrStaticAsset(url) || snifferIsAdUrl(url)) return false;
+    if (lower.find("/ads") != std::string::npos || lower.find("doubleclick") != std::string::npos || lower.find("vast.xml") != std::string::npos) {
+        return false;
+    }
+    return !snifferInferStreamType(url).empty();
+}
+
+int snifferCandidateScore(const std::string &url, const std::string &streamType, bool isMaster) {
+    std::string lower = lowerCopy(url);
+    int score = 0;
+    if (streamType == "hls") score += 100;
+    else if (streamType == "dash") score += 70;
+    else if (streamType == "mp4") score += 50;
+    if (isMaster || lower.find("master") != std::string::npos || lower.find("playlist") != std::string::npos) {
+        score += 40;
+    }
+    if (lower.find(".m3u8") != std::string::npos) score += 10;
+    return score;
+}
+
+const wchar_t *kSnifferJsHook = LR"JS(
+(function() {
+  function installInWindow(win) {
+    try {
+      if (!win || win.__vortexSniffed) return;
+      win.__vortexSniffed = true;
+      win.open = function() { return null; };
+
+      var proto = win.HTMLMediaElement && win.HTMLMediaElement.prototype;
+      if (proto) {
+        try {
+          var origMutedDesc = Object.getOwnPropertyDescriptor(proto, 'muted');
+          Object.defineProperty(proto, 'muted', {
+            get: function() { return true; },
+            set: function(_) {
+              try { if (origMutedDesc && origMutedDesc.set) origMutedDesc.set.call(this, true); } catch(e) {}
+            },
+            configurable: true
+          });
+        } catch(e) {}
+        try {
+          var origVolDesc = Object.getOwnPropertyDescriptor(proto, 'volume');
+          Object.defineProperty(proto, 'volume', {
+            get: function() { return 0; },
+            set: function(_) {
+              try { if (origVolDesc && origVolDesc.set) origVolDesc.set.call(this, 0); } catch(e) {}
+            },
+            configurable: true
+          });
+        } catch(e) {}
+        var origPlay = proto.play;
+        if (origPlay) {
+          proto.play = function() {
+            try { this.muted = true; this.volume = 0; } catch(e) {}
+            return origPlay.apply(this, arguments);
+          };
+        }
+      }
+      try {
+        if (win.AudioContext && win.AudioContext.prototype && win.AudioContext.prototype.resume) {
+          win.AudioContext.prototype.resume = function() { return Promise.resolve(); };
+        }
+        if (win.webkitAudioContext && win.webkitAudioContext.prototype && win.webkitAudioContext.prototype.resume) {
+          win.webkitAudioContext.prototype.resume = function() { return Promise.resolve(); };
+        }
+      } catch(e) {}
+
+      function post(kind, url, streamType, isMaster) {
+        try {
+          var absolute = new win.URL(url, win.document.baseURI);
+          if (absolute.protocol !== 'https:' && absolute.protocol !== 'http:') return;
+          if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+            window.chrome.webview.postMessage(JSON.stringify({
+              kind: kind,
+              url: absolute.href,
+              streamType: streamType || '',
+              isMaster: !!isMaster
+            }));
+          }
+        } catch(e) {}
+      }
+
+      function muteExisting() {
+        try {
+          win.document.querySelectorAll('video, audio').forEach(function(el) {
+            try { el.muted = true; el.volume = 0; } catch(e) {}
+          });
+        } catch(e) {}
+      }
+
+      function inspectUrl(u) {
+        if (!u || typeof u !== 'string') return;
+        var l = u.toLowerCase();
+        if (l.indexOf('.m3u8') !== -1 || l.indexOf('/master.txt') !== -1 || l.indexOf('/playlist.txt') !== -1 || l.indexOf('.mpd') !== -1 || l.indexOf('.mp4') !== -1) {
+          post('media', u, '', false);
+        } else if (l.indexOf('.vtt') !== -1 || l.indexOf('.srt') !== -1) {
+          post('subtitle', u, '', false);
+        }
+      }
+
+      function inspectBodyText(u, ct, text) {
+        if (!u || typeof u !== 'string') return;
+        var lowerCt = (ct || '').toLowerCase();
+        var trimmed = (text || '').trimStart();
+        if (lowerCt.indexOf('mpegurl') !== -1 || lowerCt.indexOf('m3u8') !== -1 || trimmed.indexOf('#EXTM3U') === 0) {
+          post('media', u, 'hls', trimmed.indexOf('#EXT-X-STREAM-INF') !== -1);
+        } else if (lowerCt.indexOf('dash+xml') !== -1 || trimmed.indexOf('<MPD') !== -1) {
+          post('media', u, 'dash', true);
+        } else if (lowerCt.indexOf('text/vtt') !== -1 || trimmed.indexOf('WEBVTT') === 0) {
+          post('subtitle', u, '', false);
+        }
+      }
+
+      var origFetch = win.fetch;
+      if (origFetch) {
+        win.fetch = function(input) {
+          var u = '';
+          try {
+            u = typeof input === 'string' ? input : (input && input.url) || '';
+            inspectUrl(u);
+          } catch(e) {}
+          var p = origFetch.apply(this, arguments);
+          try {
+            p.then(function(resp) {
+              try {
+                var respUrl = (resp && resp.url) || u;
+                var ct = (resp && resp.headers && resp.headers.get && resp.headers.get('content-type')) || '';
+                var lct = ct.toLowerCase();
+                if (lct.indexOf('mpegurl') !== -1 || lct.indexOf('m3u8') !== -1 || lct.indexOf('dash+xml') !== -1 || lct.indexOf('text/vtt') !== -1) {
+                  if (resp && resp.clone) {
+                    resp.clone().text().then(function(txt) {
+                      inspectBodyText(respUrl, ct, txt);
+                    }).catch(function(){ inspectBodyText(respUrl, ct, ''); });
+                  } else {
+                    inspectBodyText(respUrl, ct, '');
+                  }
+                } else if (resp && resp.clone && (lct.indexOf('text/plain') !== -1 || lct === '' || lct.indexOf('octet-stream') !== -1)) {
+                  resp.clone().text().then(function(txt) {
+                    if (txt && (txt.trimStart().indexOf('#EXTM3U') === 0 || txt.trimStart().indexOf('WEBVTT') === 0 || txt.trimStart().indexOf('<MPD') !== -1)) {
+                      inspectBodyText(respUrl, ct, txt);
+                    }
+                  }).catch(function(){});
+                }
+              } catch(e) {}
+            }).catch(function(){});
+          } catch(e) {}
+          return p;
+        };
+      }
+
+      var origOpen = win.XMLHttpRequest && win.XMLHttpRequest.prototype && win.XMLHttpRequest.prototype.open;
+      if (origOpen) {
+        win.XMLHttpRequest.prototype.open = function(method, url) {
+          try {
+            this.__vortexUrl = url;
+            inspectUrl(url);
+            this.addEventListener('load', function() {
+              try {
+                var ct = this.getResponseHeader && this.getResponseHeader('content-type');
+                var u = this.responseURL || this.__vortexUrl || '';
+                var txt = (typeof this.responseText === 'string' && this.responseText.length < 131072) ? this.responseText : '';
+                inspectBodyText(u, ct || '', txt);
+              } catch(e) {}
+            });
+          } catch(e) {}
+          return origOpen.apply(this, arguments);
+        };
+      }
+
+      muteExisting();
+      win.setInterval(function() {
+        try {
+          muteExisting();
+          win.document.querySelectorAll('video, source').forEach(function(el) {
+            var src = el.currentSrc || el.src;
+            if (src && src.indexOf('blob:') !== 0) inspectUrl(src);
+          });
+          win.document.querySelectorAll('track').forEach(function(tr) {
+            if (tr.src) inspectUrl(tr.src);
+          });
+          win.document.querySelectorAll('iframe').forEach(function(fr) {
+            try { if (fr.contentWindow) installInWindow(fr.contentWindow); } catch(e) {}
+          });
+        } catch(e) {}
+      }, 500);
+    } catch(e) {}
+  }
+  installInWindow(window);
+})();
+)JS";
+
+const wchar_t *kAutoTriggerPlayJs = LR"JS(
+(function() {
+  try {
+    document.querySelectorAll('video, audio').forEach(function(e) { e.muted = true; e.volume = 0; });
+    var selectors = [
+      '.plyr__control--overlaid',
+      '.vjs-big-play-button',
+      '.jw-icon-display',
+      '#bigPlay',
+      '[aria-label*="play" i]',
+      '[class*="play-btn" i]',
+      '[class*="playButton" i]',
+      'button[class*="play" i]',
+      'button.relative.z-10',
+      'video'
+    ];
+    for (var i = 0; i < selectors.length; i++) {
+      var el = document.querySelector(selectors[i]);
+      if (el) { el.click(); break; }
+    }
+  } catch(e) {}
+})();
+)JS";
+
+const wchar_t *kAntiRedirectJs = LR"JS(
+(function() {
+  try {
+    window.open = function() { return null; };
+    window.alert = function() { return true; };
+    window.confirm = function() { return true; };
+    window.prompt = function() { return null; };
+    function sanitizeLinks() {
+      var links = document.querySelectorAll('a[target="_blank"]');
+      for (var i = 0; i < links.length; i++) links[i].removeAttribute('target');
+    }
+    function removeInvisibleOverlays() {
+      var allElements = document.querySelectorAll('div, a, span');
+      for (var i = 0; i < allElements.length; i++) {
+        var el = allElements[i];
+        var style = window.getComputedStyle(el);
+        if (style && style.position === 'fixed' && style.zIndex > 1000 && (style.opacity === '0' || style.backgroundColor === 'transparent')) {
+          var rect = el.getBoundingClientRect();
+          if (rect.width >= window.innerWidth * 0.8 && rect.height >= window.innerHeight * 0.8) {
+            el.remove();
+          }
+        }
+      }
+    }
+    var style = document.getElementById('vortex-embed-style');
+    if (!style && document.head) {
+      style = document.createElement('style');
+      style.id = 'vortex-embed-style';
+      style.textContent = 'html,body{width:100%!important;height:100%!important;margin:0!important;padding:0!important;overflow:hidden!important;background:#000!important}' +
+        'iframe,video,embed,object,#player,.player,.artplayer,.jwplayer,.vjs-tech{width:100%!important;height:100%!important;border:0!important;object-fit:contain!important}';
+      document.head.appendChild(style);
+    }
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', function() { sanitizeLinks(); setTimeout(removeInvisibleOverlays, 800); });
+    } else {
+      sanitizeLinks();
+      setTimeout(removeInvisibleOverlays, 800);
+    }
+  } catch(e) {}
+})();
+)JS";
+
+std::string snifferExtractJsonString(const std::wstring &json, const std::wstring &field) {
+    std::wstring key = L"\"" + field + L"\"";
+    size_t keyIndex = json.find(key);
+    if (keyIndex == std::wstring::npos) return std::string();
+    size_t colon = json.find(L':', keyIndex + key.size());
+    if (colon == std::wstring::npos) return std::string();
+    size_t quote = json.find(L'"', colon + 1);
+    if (quote == std::wstring::npos) return std::string();
+
+    std::wstring result;
+    bool escaping = false;
+    for (size_t index = quote + 1; index < json.size(); index++) {
+        wchar_t ch = json[index];
+        if (escaping) {
+            switch (ch) {
+                case L'"': result.push_back(L'"'); break;
+                case L'\\': result.push_back(L'\\'); break;
+                case L'/': result.push_back(L'/'); break;
+                case L'b': result.push_back(L'\b'); break;
+                case L'f': result.push_back(L'\f'); break;
+                case L'n': result.push_back(L'\n'); break;
+                case L'r': result.push_back(L'\r'); break;
+                case L't': result.push_back(L'\t'); break;
+                default: result.push_back(ch); break;
+            }
+            escaping = false;
+            continue;
+        }
+        if (ch == L'\\') {
+            escaping = true;
+            continue;
+        }
+        if (ch == L'"') break;
+        result.push_back(ch);
+    }
+    return toUtf8(result);
+}
+
+struct SnifferSession : public std::enable_shared_from_this<SnifferSession> {
+    std::string embedUrl;
+    std::string embedHost;
+    std::vector<std::string> headerLines;
+    long long timeoutMs = 5500;
+    int slot = 0;
+
+    HWND hostHwnd = nullptr;
+    ComPtr<ICoreWebView2Environment> environment;
+    ComPtr<ICoreWebView2Controller> controller;
+    ComPtr<ICoreWebView2> webView;
+
+    EventRegistrationToken webResourceToken = {};
+    EventRegistrationToken webMessageToken = {};
+    EventRegistrationToken newWindowToken = {};
+    EventRegistrationToken navStartingToken = {};
+    EventRegistrationToken frameNavStartingToken = {};
+    EventRegistrationToken navCompletedToken = {};
+    EventRegistrationToken permissionToken = {};
+
+    std::chrono::steady_clock::time_point createdAt;
+    std::chrono::steady_clock::time_point startedAt;
+    std::chrono::steady_clock::time_point firstSeenAt;
+    bool navigationStarted = false;
+    bool hasFirstSeen = false;
+    bool nudge1Sent = false;
+    bool nudge2Sent = false;
+    bool nudge3Sent = false;
+    bool finished = false;
+
+    std::string bestUrl;
+    std::string bestStreamType;
+    std::unordered_map<std::string, std::string> bestHeaders;
+    int bestScore = -1;
+
+    std::mutex doneMutex;
+    std::condition_variable doneCv;
+    bool done = false;
+    std::string finalResultJson;
+
+    void recordCandidate(
+        const std::string &url,
+        const std::unordered_map<std::string, std::string> &headers,
+        const std::string &explicitType,
+        bool isMaster
+    ) {
+        if (finished || snifferHostOf(url).empty() || snifferIsAdUrl(url) || snifferIsSegmentOrStaticAsset(url)) return;
+        std::string resolvedType = explicitType.empty() ? snifferInferStreamType(url) : explicitType;
+        if (resolvedType.empty()) return;
+
+        int score = snifferCandidateScore(url, resolvedType, isMaster);
+        const bool sameCandidate = url == bestUrl;
+        if (score > bestScore || sameCandidate) {
+            if (!sameCandidate) {
+                bestUrl = url;
+                bestHeaders.clear();
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                bestStreamType = resolvedType;
+            }
+            for (const auto &header : headers) {
+                bestHeaders[header.first] = header.second;
+            }
+            if (bestHeaders.find("Referer") == bestHeaders.end()) {
+                size_t schemeEnd = embedUrl.find("://");
+                if (schemeEnd != std::string::npos) {
+                    size_t hostEnd = embedUrl.find('/', schemeEnd + 3);
+                    std::string origin = hostEnd == std::string::npos ? embedUrl : embedUrl.substr(0, hostEnd);
+                    bestHeaders["Referer"] = origin + "/";
+                    if (bestHeaders.find("Origin") == bestHeaders.end()) {
+                        bestHeaders["Origin"] = origin;
+                    }
+                }
+            }
+        }
+        if (!hasFirstSeen) {
+            hasFirstSeen = true;
+            firstSeenAt = std::chrono::steady_clock::now();
+        }
+        // Let WebResourceRequested supply the actual CDN headers before handing off to mpv.
+        if (url == bestUrl && bestScore >= 140 && !headers.empty()) {
+            finish();
+        }
+    }
+
+    void onTick() {
+        if (finished) return;
+        auto now = std::chrono::steady_clock::now();
+        long long elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - startedAt).count();
+        long long totalMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - createdAt).count();
+
+        if (hasFirstSeen) {
+            long long settleElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - firstSeenAt).count();
+            if (settleElapsedMs >= kSnifferSettleMs) {
+                finish();
+                return;
+            }
+        }
+        if ((navigationStarted && elapsedMs >= timeoutMs) || totalMs >= timeoutMs + 2500) {
+            finish();
+            return;
+        }
+        if (webView && navigationStarted) {
+            if (!nudge1Sent && elapsedMs >= 350) {
+                nudge1Sent = true;
+                webView->ExecuteScript(kAutoTriggerPlayJs, nullptr);
+            } else if (!nudge2Sent && elapsedMs >= 950) {
+                nudge2Sent = true;
+                webView->ExecuteScript(kAutoTriggerPlayJs, nullptr);
+            } else if (!nudge3Sent && elapsedMs >= 1900) {
+                nudge3Sent = true;
+                webView->ExecuteScript(kAutoTriggerPlayJs, nullptr);
+            }
+        }
+    }
+
+    void cleanupUiResources() {
+        if (webView) {
+            if (webResourceToken.value != 0) webView->remove_WebResourceRequested(webResourceToken);
+            if (webMessageToken.value != 0) webView->remove_WebMessageReceived(webMessageToken);
+            if (newWindowToken.value != 0) webView->remove_NewWindowRequested(newWindowToken);
+            if (navStartingToken.value != 0) webView->remove_NavigationStarting(navStartingToken);
+            if (frameNavStartingToken.value != 0) webView->remove_FrameNavigationStarting(frameNavStartingToken);
+            if (navCompletedToken.value != 0) webView->remove_NavigationCompleted(navCompletedToken);
+            if (permissionToken.value != 0) webView->remove_PermissionRequested(permissionToken);
+            webResourceToken = {};
+            webMessageToken = {};
+            newWindowToken = {};
+            navStartingToken = {};
+            frameNavStartingToken = {};
+            navCompletedToken = {};
+            permissionToken = {};
+        }
+        if (controller) {
+            controller->Close();
+            controller.Reset();
+        }
+        webView.Reset();
+        environment.Reset();
+        if (hostHwnd && IsWindow(hostHwnd)) {
+            KillTimer(hostHwnd, kSnifferTimerId);
+            DestroyWindow(hostHwnd);
+        }
+        hostHwnd = nullptr;
+    }
+
+    void finish() {
+        if (finished) return;
+        finished = true;
+        std::string encoded = resultJson();
+        cleanupUiResources();
+        {
+            std::lock_guard<std::mutex> lock(doneMutex);
+            finalResultJson = std::move(encoded);
+            done = true;
+        }
+        doneCv.notify_all();
+    }
+
+    std::string resultJson() const {
+        if (bestUrl.empty()) return std::string();
+        std::ostringstream out;
+        out << "{\"url\":\"" << jsonEscape(bestUrl) << "\",\"headers\":{";
+        bool first = true;
+        for (const auto &entry : bestHeaders) {
+            if (entry.second.empty()) continue;
+            if (!first) out << ",";
+            first = false;
+            out << "\"" << jsonEscape(entry.first) << "\":\"" << jsonEscape(entry.second) << "\"";
+        }
+        out << "},\"streamType\":\"" << jsonEscape(bestStreamType) << "\"}";
+        return out.str();
+    }
+};
+
+struct SnifferSessionRawHandle {
+    std::shared_ptr<SnifferSession> session;
+};
+
+struct SnifferSlotWorker;
+void startSnifferSessionOnWorker(SnifferSlotWorker *worker, const std::shared_ptr<SnifferSession> &session);
+
+struct SnifferSlotWorker {
+    int slot = 0;
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool started = false;
+    bool ready = false;
+    bool envOk = false;
+    HWND workerHwnd = nullptr;
+    ComPtr<ICoreWebView2Environment> environment;
+    std::thread thread;
+
+    void runLoop() {
+        MSG queueProbe = {};
+        PeekMessageW(&queueProbe, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+
+        if (FAILED(OleInitialize(nullptr))) {
+            std::lock_guard<std::mutex> lock(mutex);
+            ready = true;
+            envOk = false;
+            cv.notify_all();
+            return;
+        }
+
+        HWND msgHwnd = CreateWindowExW(
+            0, kSnifferWorkerWindowClass, L"", 0, 0, 0, 0, 0,
+            HWND_MESSAGE, nullptr, gModule, this
+        );
+        if (!msgHwnd) {
+            std::lock_guard<std::mutex> lock(mutex);
+            ready = true;
+            envOk = false;
+            cv.notify_all();
+            OleUninitialize();
+            return;
+        }
+        workerHwnd = msgHwnd;
+
+        std::wstring dataSubfolder = L"WebView2_sniffer\\slot" + std::to_wstring(slot);
+        std::wstring userDataDir;
+        try {
+            userDataDir = localAppDataDirectory(dataSubfolder.c_str());
+        } catch (...) {
+            std::lock_guard<std::mutex> lock(mutex);
+            ready = true;
+            envOk = false;
+            cv.notify_all();
+            DestroyWindow(msgHwnd);
+            OleUninitialize();
+            return;
+        }
+
+        auto options = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
+        if (options) {
+            options->put_AdditionalBrowserArguments(
+                L"--mute-audio --autoplay-policy=no-user-gesture-required --disable-features=msWebOOUI,msPdfOOUI"
+            );
+        }
+
+        HRESULT envCall = CreateCoreWebView2EnvironmentWithOptions(
+            nullptr,
+            userDataDir.c_str(),
+            options.Get(),
+            Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+                [this](HRESULT envResult, ICoreWebView2Environment *createdEnv) -> HRESULT {
+                    if (FAILED(envResult) || !createdEnv) {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        ready = true;
+                        envOk = false;
+                        cv.notify_all();
+                        return S_OK;
+                    }
+                    environment = createdEnv;
+                    // Spin up the WebView2 browser/renderer process once with a dummy hidden controller so
+                    // real sniffer sessions start immediately.
+                    createdEnv->CreateCoreWebView2Controller(
+                        workerHwnd,
+                        Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                            [this](HRESULT ctrlResult, ICoreWebView2Controller *warmupCtrl) -> HRESULT {
+                                if (SUCCEEDED(ctrlResult) && warmupCtrl) {
+                                    ComPtr<ICoreWebView2> warmupView;
+                                    if (SUCCEEDED(warmupCtrl->get_CoreWebView2(&warmupView)) && warmupView) {
+                                        warmupView->Navigate(L"about:blank");
+                                    }
+                                    warmupCtrl->Close();
+                                }
+                                std::lock_guard<std::mutex> lock(mutex);
+                                ready = true;
+                                envOk = (environment != nullptr);
+                                cv.notify_all();
+                                return S_OK;
+                            }
+                        ).Get()
+                    );
+                    return S_OK;
+                }
+            ).Get()
+        );
+
+        if (FAILED(envCall)) {
+            std::lock_guard<std::mutex> lock(mutex);
+            ready = true;
+            envOk = false;
+            cv.notify_all();
+        } else {
+            MSG msg = {};
+            while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+
+        environment.Reset();
+        if (workerHwnd && IsWindow(workerHwnd)) {
+            DestroyWindow(workerHwnd);
+        }
+        workerHwnd = nullptr;
+        OleUninitialize();
+    }
+
+    bool ensureReady(long long waitMs) {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (!started) {
+                started = true;
+                thread = std::thread([this]() { runLoop(); });
+                thread.detach();
+            }
+        }
+        if (waitMs <= 0) return false;
+        std::unique_lock<std::mutex> lock(mutex);
+        cv.wait_for(lock, std::chrono::milliseconds(waitMs), [this]() { return ready; });
+        return envOk && environment != nullptr && workerHwnd != nullptr;
+    }
+
+    void prewarmAsync() {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!started) {
+            started = true;
+            thread = std::thread([this]() { runLoop(); });
+            thread.detach();
+        }
+    }
+};
+
+SnifferSlotWorker gSnifferWorkers[kMaxSnifferSlots];
+
+LRESULT CALLBACK snifferHostWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (message == WM_NCCREATE) {
+        auto *create = reinterpret_cast<CREATESTRUCTW *>(lParam);
+        auto *holder = reinterpret_cast<SnifferSessionRawHandle *>(create->lpCreateParams);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(holder));
+        return TRUE;
+    }
+    auto *holder = reinterpret_cast<SnifferSessionRawHandle *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    switch (message) {
+        case WM_TIMER:
+            if (holder && holder->session && wParam == kSnifferTimerId) {
+                holder->session->onTick();
+            }
+            return 0;
+        case WM_NCDESTROY:
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            delete holder;
+            return 0;
+        default:
+            return DefWindowProcW(hwnd, message, wParam, lParam);
+    }
+}
+
+LRESULT CALLBACK snifferWorkerWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (message == WM_NCCREATE) {
+        auto *create = reinterpret_cast<CREATESTRUCTW *>(lParam);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+        return TRUE;
+    }
+    auto *worker = reinterpret_cast<SnifferSlotWorker *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (message == WM_SNIFFER_RUN) {
+        auto *holder = reinterpret_cast<SnifferSessionRawHandle *>(lParam);
+        if (holder) {
+            std::shared_ptr<SnifferSession> session = holder->session;
+            delete holder;
+            if (worker && session) {
+                startSnifferSessionOnWorker(worker, session);
+            } else if (session) {
+                session->finish();
+            }
+        }
+        return 0;
+    }
+    if (message == WM_NCDESTROY) {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, message, wParam, lParam);
+}
+
+void registerSnifferAndEmbedWindowClasses() {
+    static std::once_flag once;
+    std::call_once(once, []() {
+        for (int i = 0; i < kMaxSnifferSlots; ++i) {
+            gSnifferWorkers[i].slot = i;
+        }
+        WNDCLASSEXW snifferClass = {};
+        snifferClass.cbSize = sizeof(snifferClass);
+        snifferClass.lpfnWndProc = snifferHostWindowProc;
+        snifferClass.hInstance = gModule;
+        snifferClass.lpszClassName = kSnifferWindowClass;
+        RegisterClassExW(&snifferClass);
+
+        WNDCLASSEXW workerClass = {};
+        workerClass.cbSize = sizeof(workerClass);
+        workerClass.lpfnWndProc = snifferWorkerWindowProc;
+        workerClass.hInstance = gModule;
+        workerClass.lpszClassName = kSnifferWorkerWindowClass;
+        RegisterClassExW(&workerClass);
+    });
+}
+
+void startSnifferSessionOnWorker(SnifferSlotWorker *worker, const std::shared_ptr<SnifferSession> &session) {
+    if (!worker || !worker->environment || !session || session->finished) {
+        if (session) session->finish();
+        return;
+    }
+    session->environment = worker->environment;
+    auto *hwndHolder = new SnifferSessionRawHandle{session};
+    session->hostHwnd = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED,
+        kSnifferWindowClass,
+        L"",
+        WS_POPUP | WS_DISABLED,
+        0, 0, 320, 180,
+        nullptr,
+        nullptr,
+        gModule,
+        hwndHolder
+    );
+    if (!session->hostHwnd) {
+        delete hwndHolder;
+        session->finish();
+        return;
+    }
+
+    SetLayeredWindowAttributes(session->hostHwnd, 0, 0, LWA_ALPHA);
+    HRGN region = CreateRectRgn(0, 0, 1, 1);
+    if (region && !SetWindowRgn(session->hostHwnd, region, FALSE)) {
+        DeleteObject(region);
+    }
+    ShowWindow(session->hostHwnd, SW_SHOWNOACTIVATE);
+    SetWindowPos(session->hostHwnd, HWND_BOTTOM, 0, 0, 320, 180, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    SetTimer(session->hostHwnd, kSnifferTimerId, kSnifferTimerIntervalMs, nullptr);
+
+    std::weak_ptr<SnifferSession> weakSession = session;
+    HRESULT ctrlCall = worker->environment->CreateCoreWebView2Controller(
+        session->hostHwnd,
+        Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+            [weakSession](HRESULT ctrlResult, ICoreWebView2Controller *createdCtrl) -> HRESULT {
+                auto s = weakSession.lock();
+                if (!s || s->finished || FAILED(ctrlResult) || !createdCtrl) {
+                    if (s) s->finish();
+                    return S_OK;
+                }
+                s->controller = createdCtrl;
+                RECT bounds = {0, 0, 320, 180};
+                createdCtrl->put_Bounds(bounds);
+                createdCtrl->put_IsVisible(TRUE);
+                createdCtrl->get_CoreWebView2(&s->webView);
+                if (!s->webView) {
+                    s->finish();
+                    return S_OK;
+                }
+
+                ComPtr<ICoreWebView2_8> webView8;
+                if (SUCCEEDED(s->webView.As(&webView8)) && webView8) {
+                    webView8->put_IsMuted(TRUE);
+                }
+
+                ComPtr<ICoreWebView2Settings> settings;
+                if (SUCCEEDED(s->webView->get_Settings(&settings)) && settings) {
+                    settings->put_AreDefaultContextMenusEnabled(FALSE);
+                    settings->put_IsStatusBarEnabled(FALSE);
+                    settings->put_AreDevToolsEnabled(FALSE);
+                    settings->put_IsWebMessageEnabled(TRUE);
+                }
+
+                s->webView->AddScriptToExecuteOnDocumentCreated(kSnifferJsHook, nullptr);
+
+                s->webView->add_NewWindowRequested(
+                    Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+                        [](ICoreWebView2 *, ICoreWebView2NewWindowRequestedEventArgs *args) -> HRESULT {
+                            if (args) args->put_Handled(TRUE);
+                            return S_OK;
+                        }
+                    ).Get(),
+                    &s->newWindowToken
+                );
+
+                s->webView->add_PermissionRequested(
+                    Callback<ICoreWebView2PermissionRequestedEventHandler>(
+                        [](ICoreWebView2 *, ICoreWebView2PermissionRequestedEventArgs *args) -> HRESULT {
+                            if (args) args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                            return S_OK;
+                        }
+                    ).Get(),
+                    &s->permissionToken
+                );
+
+                s->webView->add_NavigationStarting(
+                    Callback<ICoreWebView2NavigationStartingEventHandler>(
+                        [weakSession](ICoreWebView2 *, ICoreWebView2NavigationStartingEventArgs *args) -> HRESULT {
+                            auto navS = weakSession.lock();
+                            if (!navS || !args) return S_OK;
+                            PWSTR uriRaw = nullptr;
+                            if (SUCCEEDED(args->get_Uri(&uriRaw)) && uriRaw) {
+                                std::string uri = toUtf8(uriRaw);
+                                CoTaskMemFree(uriRaw);
+                                if (!snifferAllowsNavigation(uri, navS->embedHost, {})) {
+                                    args->put_Cancel(TRUE);
+                                }
+                            }
+                            return S_OK;
+                        }
+                    ).Get(),
+                    &s->navStartingToken
+                );
+
+                s->webView->add_FrameNavigationStarting(
+                    Callback<ICoreWebView2NavigationStartingEventHandler>(
+                        [](ICoreWebView2 *, ICoreWebView2NavigationStartingEventArgs *args) -> HRESULT {
+                            if (!args) return S_OK;
+                            PWSTR uriRaw = nullptr;
+                            if (SUCCEEDED(args->get_Uri(&uriRaw)) && uriRaw) {
+                                std::string uri = toUtf8(uriRaw);
+                                CoTaskMemFree(uriRaw);
+                                std::string lower = lowerCopy(uri);
+                                if (lower != "about:blank" &&
+                                    ((lower.rfind("http://", 0) != 0 && lower.rfind("https://", 0) != 0) ||
+                                     snifferIsAdUrl(uri, {}))) {
+                                    args->put_Cancel(TRUE);
+                                }
+                            }
+                            return S_OK;
+                        }
+                    ).Get(),
+                    &s->frameNavStartingToken
+                );
+
+                s->webView->add_NavigationCompleted(
+                    Callback<ICoreWebView2NavigationCompletedEventHandler>(
+                        [weakSession](ICoreWebView2 *, ICoreWebView2NavigationCompletedEventArgs *) -> HRESULT {
+                            auto compS = weakSession.lock();
+                            if (!compS || compS->finished || !compS->webView) return S_OK;
+                            compS->webView->ExecuteScript(kSnifferJsHook, nullptr);
+                            compS->webView->ExecuteScript(kAutoTriggerPlayJs, nullptr);
+                            return S_OK;
+                        }
+                    ).Get(),
+                    &s->navCompletedToken
+                );
+
+                s->webView->add_WebMessageReceived(
+                    Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+                        [weakSession](ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *args) -> HRESULT {
+                            auto msgS = weakSession.lock();
+                            if (!msgS || msgS->finished || !args) return S_OK;
+                            PWSTR msgJsonRaw = nullptr;
+                            if (SUCCEEDED(args->get_WebMessageAsJson(&msgJsonRaw)) && msgJsonRaw) {
+                                std::wstring raw(msgJsonRaw);
+                                CoTaskMemFree(msgJsonRaw);
+                                std::string kind = snifferExtractJsonString(raw, L"kind");
+                                std::string url = snifferExtractJsonString(raw, L"url");
+                                if (kind.empty() && !raw.empty() && raw.front() == L'"') {
+                                    std::wstring unescaped;
+                                    bool esc = false;
+                                    for (size_t i = 1; i + 1 < raw.size(); ++i) {
+                                        wchar_t ch = raw[i];
+                                        if (esc) {
+                                            switch (ch) {
+                                                case L'"': unescaped.push_back(L'"'); break;
+                                                case L'\\': unescaped.push_back(L'\\'); break;
+                                                case L'/': unescaped.push_back(L'/'); break;
+                                                default: unescaped.push_back(ch); break;
+                                            }
+                                            esc = false;
+                                        } else if (ch == L'\\') {
+                                            esc = true;
+                                        } else {
+                                            unescaped.push_back(ch);
+                                        }
+                                    }
+                                    kind = snifferExtractJsonString(unescaped, L"kind");
+                                    url = snifferExtractJsonString(unescaped, L"url");
+                                    if (kind == "media" && !url.empty()) {
+                                        std::string st = snifferExtractJsonString(unescaped, L"streamType");
+                                        bool isMaster = unescaped.find(L"\"isMaster\":true") != std::wstring::npos;
+                                        msgS->recordCandidate(url, {}, st, isMaster);
+                                    }
+                                } else if (kind == "media" && !url.empty()) {
+                                    std::string st = snifferExtractJsonString(raw, L"streamType");
+                                    bool isMaster = raw.find(L"\"isMaster\":true") != std::wstring::npos;
+                                    msgS->recordCandidate(url, {}, st, isMaster);
+                                }
+                            }
+                            return S_OK;
+                        }
+                    ).Get(),
+                    &s->webMessageToken
+                );
+
+                ComPtr<ICoreWebView2_22> webView22;
+                if (SUCCEEDED(s->webView.As(&webView22)) && webView22) {
+                    webView22->AddWebResourceRequestedFilterWithRequestSourceKinds(
+                        L"*",
+                        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                        COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL
+                    );
+                } else {
+                    s->webView->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+                }
+
+                s->webView->add_WebResourceRequested(
+                    Callback<ICoreWebView2WebResourceRequestedEventHandler>(
+                        [weakSession](ICoreWebView2 *, ICoreWebView2WebResourceRequestedEventArgs *args) -> HRESULT {
+                            auto resS = weakSession.lock();
+                            if (!resS || resS->finished || !args) return S_OK;
+                            ComPtr<ICoreWebView2WebResourceRequest> request;
+                            if (FAILED(args->get_Request(&request)) || !request) return S_OK;
+                            PWSTR uriRaw = nullptr;
+                            if (FAILED(request->get_Uri(&uriRaw)) || !uriRaw) return S_OK;
+                            std::string uri = toUtf8(uriRaw);
+                            CoTaskMemFree(uriRaw);
+
+                            if (snifferIsAdUrl(uri)) {
+                                if (resS->environment) {
+                                    ComPtr<ICoreWebView2WebResourceResponse> blockedResp;
+                                    if (SUCCEEDED(resS->environment->CreateWebResourceResponse(
+                                            nullptr, 403, L"Blocked by Vortex Shield", L"Content-Length: 0\r\n", &blockedResp)) && blockedResp) {
+                                        args->put_Response(blockedResp.Get());
+                                    }
+                                }
+                                return S_OK;
+                            }
+
+                            COREWEBVIEW2_WEB_RESOURCE_CONTEXT ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+                            args->get_ResourceContext(&ctx);
+                            if (ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE ||
+                                ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT) {
+                                if (!snifferIsStreamUrl(uri) && !snifferIsSubtitleUrl(uri)) {
+                                    if (resS->environment) {
+                                        ComPtr<ICoreWebView2WebResourceResponse> emptyResp;
+                                        if (SUCCEEDED(resS->environment->CreateWebResourceResponse(
+                                                nullptr, 204, L"No Content", L"Content-Length: 0\r\n", &emptyResp)) && emptyResp) {
+                                            args->put_Response(emptyResp.Get());
+                                        }
+                                    }
+                                    return S_OK;
+                                }
+                            }
+
+                            if (snifferIsStreamUrl(uri)) {
+                                std::unordered_map<std::string, std::string> kept;
+                                ComPtr<ICoreWebView2HttpRequestHeaders> reqHeaders;
+                                if (SUCCEEDED(request->get_Headers(&reqHeaders)) && reqHeaders) {
+                                    static const wchar_t *kHeaderNames[] = {L"Referer", L"Origin", L"User-Agent", L"Cookie"};
+                                    for (const wchar_t *name : kHeaderNames) {
+                                        PWSTR valRaw = nullptr;
+                                        if (SUCCEEDED(reqHeaders->GetHeader(name, &valRaw)) && valRaw) {
+                                            std::string val = toUtf8(valRaw);
+                                            CoTaskMemFree(valRaw);
+                                            if (!val.empty()) {
+                                                kept[toUtf8(name)] = val;
+                                            }
+                                        }
+                                    }
+                                }
+                                resS->recordCandidate(uri, kept, std::string(), false);
+                            }
+                            return S_OK;
+                        }
+                    ).Get(),
+                    &s->webResourceToken
+                );
+
+                // Count page/player budget from actual Navigate rather than cold WebView2 init.
+                s->startedAt = std::chrono::steady_clock::now();
+                s->navigationStarted = true;
+
+                bool navigated = false;
+                ComPtr<ICoreWebView2Environment2> env2;
+                ComPtr<ICoreWebView2_2> webView2;
+                if (!s->headerLines.empty() &&
+                    SUCCEEDED(s->environment.As(&env2)) && env2 &&
+                    SUCCEEDED(s->webView.As(&webView2)) && webView2) {
+                    ComPtr<ICoreWebView2WebResourceRequest> navReq;
+                    std::wstring wideUrl = toWide(s->embedUrl);
+                    if (SUCCEEDED(env2->CreateWebResourceRequest(wideUrl.c_str(), L"GET", nullptr, nullptr, &navReq)) && navReq) {
+                        ComPtr<ICoreWebView2HttpRequestHeaders> navHeaders;
+                        if (SUCCEEDED(navReq->get_Headers(&navHeaders)) && navHeaders) {
+                            for (const std::string &line : s->headerLines) {
+                                size_t colon = line.find(':');
+                                if (colon == std::string::npos || colon == 0) continue;
+                                std::string key = trim(line.substr(0, colon));
+                                std::string val = trim(line.substr(colon + 1));
+                                if (!key.empty() && !val.empty()) {
+                                    navHeaders->SetHeader(toWide(key).c_str(), toWide(val).c_str());
+                                }
+                            }
+                        }
+                        navigated = SUCCEEDED(webView2->NavigateWithWebResourceRequest(navReq.Get()));
+                    }
+                }
+                if (!navigated) {
+                    std::wstring wideUrl = toWide(s->embedUrl);
+                    if (FAILED(s->webView->Navigate(wideUrl.c_str()))) {
+                        s->finish();
+                    }
+                }
+                return S_OK;
+            }
+        ).Get()
+    );
+    if (FAILED(ctrlCall)) {
+        session->finish();
+    }
+}
+
+void prewarmWindowsWebView2Sniffer() {
+    registerSnifferAndEmbedWindowClasses();
+    for (int i = 0; i < kMaxSnifferSlots; ++i) {
+        gSnifferWorkers[i].prewarmAsync();
+    }
+}
+
+std::string runWindowsWebView2Sniffer(
+    const std::string &embedUrl,
+    const std::vector<std::string> &headerLines,
+    long long timeoutMs
+) {
+    if (embedUrl.empty() || timeoutMs <= 0) return std::string();
+    SnifferSlotGuard slotGuard;
+    if (!slotGuard.acquire(timeoutMs)) {
+        return std::string();
+    }
+
+    registerSnifferAndEmbedWindowClasses();
+    SnifferSlotWorker &worker = gSnifferWorkers[slotGuard.slot];
+    if (!worker.ensureReady(std::min<long long>(timeoutMs + 1500, 8000))) {
+        return std::string();
+    }
+
+    auto session = std::make_shared<SnifferSession>();
+    session->embedUrl = embedUrl;
+    session->embedHost = snifferHostOf(embedUrl);
+    session->headerLines = headerLines;
+    session->timeoutMs = timeoutMs;
+    session->slot = slotGuard.slot;
+    session->createdAt = std::chrono::steady_clock::now();
+    session->startedAt = session->createdAt;
+
+    auto *msgHolder = new SnifferSessionRawHandle{session};
+    if (!PostMessageW(worker.workerHwnd, WM_SNIFFER_RUN, 0, reinterpret_cast<LPARAM>(msgHolder))) {
+        delete msgHolder;
+        return std::string();
+    }
+
+    std::unique_lock<std::mutex> lock(session->doneMutex);
+    session->doneCv.wait_for(
+        lock,
+        std::chrono::milliseconds(timeoutMs + 2500),
+        [&session]() { return session->done; }
+    );
+    return session->finalResultJson;
+}
+
+class WindowsEmbedWebView;
+LRESULT CALLBACK embedContainerWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
+LRESULT CALLBACK embedMessageWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
+
+void registerEmbedWindowClasses() {
+    static std::once_flag once;
+    std::call_once(once, []() {
+        WNDCLASSEXW msgClass = {};
+        msgClass.cbSize = sizeof(msgClass);
+        msgClass.lpfnWndProc = embedMessageWindowProc;
+        msgClass.hInstance = gModule;
+        msgClass.lpszClassName = kEmbedMessageWindowClass;
+        RegisterClassExW(&msgClass);
+
+        WNDCLASSEXW containerClass = {};
+        containerClass.cbSize = sizeof(containerClass);
+        containerClass.style = CS_DBLCLKS;
+        containerClass.lpfnWndProc = embedContainerWindowProc;
+        containerClass.hInstance = gModule;
+        containerClass.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+        containerClass.lpszClassName = kEmbedContainerWindowClass;
+        RegisterClassExW(&containerClass);
+    });
+}
+
+class WindowsEmbedWebView : public std::enable_shared_from_this<WindowsEmbedWebView> {
+public:
+    ComPtr<ICoreWebView2Controller> controller;
+    ComPtr<ICoreWebView2> webView;
+
+    void initialize(HWND host, const std::string &embedUrl, const std::vector<std::string> &blocked) {
+        if (!host || !IsWindow(host)) {
+            throw std::runtime_error("Invalid host HWND for embed WebView2.");
+        }
+        hostHwnd = host;
+        targetUrl = embedUrl;
+        embedHost = snifferHostOf(embedUrl);
+        blockedHosts = blocked;
+        registerEmbedWindowClasses();
+
+        auto initMutex = std::make_shared<std::mutex>();
+        auto initCv = std::make_shared<std::condition_variable>();
+        auto initDone = std::make_shared<bool>(false);
+        auto initError = std::make_shared<std::string>();
+
+        auto self = shared_from_this();
+        uiThread = std::thread([self, initMutex, initCv, initDone, initError]() {
+            self->runUiThread(initMutex, initCv, initDone, initError);
+        });
+
+        std::unique_lock<std::mutex> lock(*initMutex);
+        initCv->wait(lock, [&]() { return *initDone; });
+        if (!initError->empty()) {
+            lock.unlock();
+            WindowsMpvWebPlayer::joinOrDetach(uiThread);
+            throw std::runtime_error(*initError);
+        }
+    }
+
+    void resize(int width, int height) {
+        if (shuttingDown.load()) return;
+        int w = std::max(1, width);
+        int h = std::max(1, height);
+        postUiTask([self = shared_from_this(), w, h]() {
+            if (self->shuttingDown.load()) return;
+            if (self->containerHwnd && IsWindow(self->containerHwnd)) {
+                SetWindowPos(self->containerHwnd, HWND_TOP, 0, 0, w, h, SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+            }
+            if (self->controller) {
+                RECT bounds = {0, 0, w, h};
+                self->controller->put_Bounds(bounds);
+                self->controller->put_IsVisible(TRUE);
+            }
+        });
+    }
+
+    void evalJavaScript(const std::string &script) {
+        if (shuttingDown.load() || script.empty()) return;
+        postUiTask([self = shared_from_this(), script]() {
+            if (self->shuttingDown.load() || !self->webView) return;
+            std::wstring wideScript = toWide(script);
+            self->webView->ExecuteScript(wideScript.c_str(), nullptr);
+        });
+    }
+
+    void shutdown() {
+        if (shuttingDown.exchange(true)) return;
+        if (containerHwnd && IsWindow(containerHwnd)) {
+            SetWindowPos(containerHwnd, nullptr, 0, 0, 0, 0,
+                SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        }
+        auto doneMutex = std::make_shared<std::mutex>();
+        auto doneCv = std::make_shared<std::condition_variable>();
+        auto done = std::make_shared<bool>(false);
+        postUiTask([self = shared_from_this(), doneMutex, doneCv, done]() {
+            self->cleanupUi();
+            PostQuitMessage(0);
+            {
+                std::lock_guard<std::mutex> lock(*doneMutex);
+                *done = true;
+            }
+            doneCv->notify_all();
+        });
+        std::unique_lock<std::mutex> lock(*doneMutex);
+        doneCv->wait_for(lock, std::chrono::milliseconds(kUiTaskTimeoutMs), [&]() { return *done; });
+        lock.unlock();
+        if (GetCurrentThreadId() != uiThreadId) {
+            WindowsMpvWebPlayer::joinOrDetach(uiThread);
+        }
+    }
+
+    void processUiTasks() {
+        std::deque<std::function<void()>> tasks;
+        {
+            std::lock_guard<std::mutex> lock(taskMutex);
+            tasks.swap(uiTasks);
+        }
+        for (auto &task : tasks) {
+            task();
+        }
+    }
+
+private:
+    HWND hostHwnd = nullptr;
+    HWND containerHwnd = nullptr;
+    HWND messageHwnd = nullptr;
+    std::string targetUrl;
+    std::string embedHost;
+    std::vector<std::string> blockedHosts;
+
+    ComPtr<ICoreWebView2Environment> environment;
+    EventRegistrationToken webResourceToken = {};
+    EventRegistrationToken newWindowToken = {};
+    EventRegistrationToken navStartingToken = {};
+    EventRegistrationToken permissionToken = {};
+
+    std::thread uiThread;
+    DWORD uiThreadId = 0;
+    std::atomic_bool shuttingDown{false};
+    std::mutex taskMutex;
+    std::deque<std::function<void()>> uiTasks;
+
+    void postUiTask(std::function<void()> task) {
+        if (!messageHwnd || !IsWindow(messageHwnd)) return;
+        {
+            std::lock_guard<std::mutex> lock(taskMutex);
+            uiTasks.push_back(std::move(task));
+        }
+        PostMessageW(messageHwnd, WM_EMBED_TASK, 0, 0);
+    }
+
+    void cleanupUi() {
+        if (webView) {
+            if (webResourceToken.value != 0) webView->remove_WebResourceRequested(webResourceToken);
+            if (newWindowToken.value != 0) webView->remove_NewWindowRequested(newWindowToken);
+            if (navStartingToken.value != 0) webView->remove_NavigationStarting(navStartingToken);
+            if (permissionToken.value != 0) webView->remove_PermissionRequested(permissionToken);
+        }
+        if (controller) {
+            controller->Close();
+            controller.Reset();
+        }
+        webView.Reset();
+        environment.Reset();
+        if (containerHwnd && IsWindow(containerHwnd)) {
+            DestroyWindow(containerHwnd);
+            containerHwnd = nullptr;
+        }
+        if (messageHwnd && IsWindow(messageHwnd)) {
+            DestroyWindow(messageHwnd);
+            messageHwnd = nullptr;
+        }
+    }
+
+    void runUiThread(
+        std::shared_ptr<std::mutex> initMutex,
+        std::shared_ptr<std::condition_variable> initCv,
+        std::shared_ptr<bool> initDone,
+        std::shared_ptr<std::string> initError
+    ) {
+        uiThreadId = GetCurrentThreadId();
+        MSG probe = {};
+        PeekMessageW(&probe, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+
+        bool didOleInit = SUCCEEDED(OleInitialize(nullptr));
+        auto completeInit = [&](const std::string &err) {
+            {
+                std::lock_guard<std::mutex> lock(*initMutex);
+                if (!*initDone) {
+                    *initError = err;
+                    *initDone = true;
+                }
+            }
+            initCv->notify_all();
+        };
+
+        if (!didOleInit) {
+            completeInit("OleInitialize failed for embed WebView2.");
+            return;
+        }
+
+        messageHwnd = CreateWindowExW(0, kEmbedMessageWindowClass, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, gModule, this);
+        if (!messageHwnd) {
+            completeInit("Failed to create embed message window.");
+            OleUninitialize();
+            return;
+        }
+
+        LONG_PTR hostStyle = GetWindowLongPtrW(hostHwnd, GWL_STYLE);
+        SetWindowLongPtrW(hostHwnd, GWL_STYLE, hostStyle | WS_CLIPCHILDREN);
+        RECT rc = {};
+        GetClientRect(hostHwnd, &rc);
+        LONG w = std::max<LONG>(1, rc.right - rc.left);
+        LONG h = std::max<LONG>(1, rc.bottom - rc.top);
+
+        containerHwnd = CreateWindowExW(
+            0,
+            kEmbedContainerWindowClass,
+            L"",
+            WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+            0, 0, w, h,
+            hostHwnd,
+            nullptr,
+            gModule,
+            this
+        );
+        if (!containerHwnd) {
+            completeInit("Failed to create embed container window.");
+            cleanupUi();
+            OleUninitialize();
+            return;
+        }
+
+        std::wstring userDataDir;
+        try {
+            userDataDir = localAppDataDirectory(L"WebView2_embed");
+        } catch (const std::exception &e) {
+            completeInit(e.what());
+            cleanupUi();
+            OleUninitialize();
+            return;
+        }
+
+        auto weakSelf = weak_from_this();
+        auto options = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
+        if (options) {
+            options->put_AdditionalBrowserArguments(L"--autoplay-policy=no-user-gesture-required");
+        }
+        HRESULT envResult = CreateCoreWebView2EnvironmentWithOptions(
+            nullptr,
+            userDataDir.c_str(),
+            options.Get(),
+            Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+                [weakSelf](HRESULT status, ICoreWebView2Environment *createdEnv) -> HRESULT {
+                    auto self = weakSelf.lock();
+                    if (!self || self->shuttingDown.load() || FAILED(status) || !createdEnv) return S_OK;
+                    self->environment = createdEnv;
+                    createdEnv->CreateCoreWebView2Controller(
+                        self->containerHwnd,
+                        Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                            [weakSelf](HRESULT ctrlStatus, ICoreWebView2Controller *createdCtrl) -> HRESULT {
+                                auto s = weakSelf.lock();
+                                if (!s || s->shuttingDown.load() || FAILED(ctrlStatus) || !createdCtrl) return S_OK;
+                                s->controller = createdCtrl;
+                                createdCtrl->get_CoreWebView2(&s->webView);
+                                RECT clientRc = {};
+                                GetClientRect(s->containerHwnd, &clientRc);
+                                RECT bounds = {0, 0, std::max<LONG>(1, clientRc.right - clientRc.left), std::max<LONG>(1, clientRc.bottom - clientRc.top)};
+                                createdCtrl->put_Bounds(bounds);
+                                createdCtrl->put_IsVisible(TRUE);
+
+                                if (s->webView) {
+                                    ComPtr<ICoreWebView2Settings> settings;
+                                    if (SUCCEEDED(s->webView->get_Settings(&settings)) && settings) {
+                                        settings->put_AreDefaultContextMenusEnabled(FALSE);
+                                        settings->put_IsStatusBarEnabled(FALSE);
+                                    }
+                                    s->webView->AddScriptToExecuteOnDocumentCreated(kAntiRedirectJs, nullptr);
+                                    s->webView->add_NewWindowRequested(
+                                        Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+                                            [](ICoreWebView2 *, ICoreWebView2NewWindowRequestedEventArgs *args) -> HRESULT {
+                                                if (args) args->put_Handled(TRUE);
+                                                return S_OK;
+                                            }
+                                        ).Get(),
+                                        &s->newWindowToken
+                                    );
+                                    s->webView->add_PermissionRequested(
+                                        Callback<ICoreWebView2PermissionRequestedEventHandler>(
+                                            [](ICoreWebView2 *, ICoreWebView2PermissionRequestedEventArgs *args) -> HRESULT {
+                                                if (args) args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                                                return S_OK;
+                                            }
+                                        ).Get(),
+                                        &s->permissionToken
+                                    );
+                                    s->webView->add_NavigationStarting(
+                                        Callback<ICoreWebView2NavigationStartingEventHandler>(
+                                            [weakSelf](ICoreWebView2 *, ICoreWebView2NavigationStartingEventArgs *args) -> HRESULT {
+                                                auto navSelf = weakSelf.lock();
+                                                if (!navSelf || !args) return S_OK;
+                                                PWSTR uriRaw = nullptr;
+                                                if (SUCCEEDED(args->get_Uri(&uriRaw)) && uriRaw) {
+                                                    std::string uri = toUtf8(uriRaw);
+                                                    CoTaskMemFree(uriRaw);
+                                                    if (!snifferAllowsNavigation(uri, navSelf->embedHost, navSelf->blockedHosts)) {
+                                                        args->put_Cancel(TRUE);
+                                                    }
+                                                }
+                                                return S_OK;
+                                            }
+                                        ).Get(),
+                                        &s->navStartingToken
+                                    );
+                                    ComPtr<ICoreWebView2_22> webView22;
+                                    if (SUCCEEDED(s->webView.As(&webView22)) && webView22) {
+                                        webView22->AddWebResourceRequestedFilterWithRequestSourceKinds(
+                                            L"*",
+                                            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                                            COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL
+                                        );
+                                    } else {
+                                        s->webView->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+                                    }
+                                    s->webView->add_WebResourceRequested(
+                                        Callback<ICoreWebView2WebResourceRequestedEventHandler>(
+                                            [weakSelf](ICoreWebView2 *, ICoreWebView2WebResourceRequestedEventArgs *args) -> HRESULT {
+                                                auto reqSelf = weakSelf.lock();
+                                                if (!reqSelf || reqSelf->shuttingDown.load() || !args) return S_OK;
+                                                ComPtr<ICoreWebView2WebResourceRequest> request;
+                                                if (FAILED(args->get_Request(&request)) || !request) return S_OK;
+                                                PWSTR uriRaw = nullptr;
+                                                if (FAILED(request->get_Uri(&uriRaw)) || !uriRaw) return S_OK;
+                                                std::string uri = toUtf8(uriRaw);
+                                                CoTaskMemFree(uriRaw);
+                                                if (snifferIsAdUrl(uri, reqSelf->blockedHosts) && reqSelf->environment) {
+                                                    ComPtr<ICoreWebView2WebResourceResponse> blockedResp;
+                                                    if (SUCCEEDED(reqSelf->environment->CreateWebResourceResponse(
+                                                            nullptr, 403, L"Blocked by Vortex Shield", L"Content-Length: 0\r\n", &blockedResp)) && blockedResp) {
+                                                        args->put_Response(blockedResp.Get());
+                                                    }
+                                                }
+                                                return S_OK;
+                                            }
+                                        ).Get(),
+                                        &s->webResourceToken
+                                    );
+                                    s->webView->Navigate(toWide(s->targetUrl).c_str());
+                                }
+                                return S_OK;
+                            }
+                        ).Get()
+                    );
+                    return S_OK;
+                }
+            ).Get()
+        );
+
+        if (FAILED(envResult)) {
+            completeInit(hresultMessage("CreateCoreWebView2EnvironmentWithOptions", envResult));
+            cleanupUi();
+            OleUninitialize();
+            return;
+        }
+
+        completeInit(std::string());
+        MSG msg = {};
+        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        cleanupUi();
+        OleUninitialize();
+    }
+};
+
+LRESULT CALLBACK embedMessageWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (message == WM_NCCREATE) {
+        auto *create = reinterpret_cast<CREATESTRUCTW *>(lParam);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+        return TRUE;
+    }
+    auto *embed = reinterpret_cast<WindowsEmbedWebView *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    switch (message) {
+        case WM_EMBED_TASK:
+            if (embed) embed->processUiTasks();
+            return 0;
+        case WM_NCDESTROY:
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            return 0;
+        default:
+            return DefWindowProcW(hwnd, message, wParam, lParam);
+    }
+}
+
+LRESULT CALLBACK embedContainerWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (message == WM_NCCREATE) {
+        auto *create = reinterpret_cast<CREATESTRUCTW *>(lParam);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+        return TRUE;
+    }
+    auto *embed = reinterpret_cast<WindowsEmbedWebView *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    switch (message) {
+        case WM_SIZE: {
+            LONG w = LOWORD(lParam);
+            LONG h = HIWORD(lParam);
+            if (embed && embed->controller && w > 0 && h > 0) {
+                RECT webBounds = {0, 0, w, h};
+                embed->controller->put_Bounds(webBounds);
+            }
+            return 0;
+        }
+        case WM_ERASEBKGND: {
+            RECT rect = {};
+            GetClientRect(hwnd, &rect);
+            FillRect((HDC)wParam, &rect, (HBRUSH)GetStockObject(BLACK_BRUSH));
+            return 1;
+        }
+        case WM_NCDESTROY:
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            return 0;
+        default:
+            return DefWindowProcW(hwnd, message, wParam, lParam);
+    }
+}
+
+std::shared_ptr<WindowsEmbedWebView> embedFromHandle(jlong handle) {
+    if (handle == 0) return nullptr;
+    auto *holder = reinterpret_cast<std::shared_ptr<WindowsEmbedWebView> *>(handle);
+    return holder ? *holder : nullptr;
+}
+
+} // namespace
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_prewarmSniffer(JNIEnv *, jobject) {
+    prewarmWindowsWebView2Sniffer();
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_sniffMediaUrl(
+    JNIEnv *env,
+    jobject,
+    jstring url,
+    jobjectArray headerLines,
+    jlong timeoutMs
+) {
+    std::string targetUrl = jstringToUtf8(env, url);
+    std::vector<std::string> headers = jstringArrayToVector(env, headerLines);
+    std::string result = runWindowsWebView2Sniffer(targetUrl, headers, (long long)timeoutMs);
+    return newJavaStringUtf8(env, result);
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_createEmbedWebView(
+    JNIEnv *env,
+    jobject,
+    jlong hostViewPtr,
+    jstring embedUrl,
+    jobjectArray blockedHosts
+) {
+    HWND hostHwnd = (HWND)(intptr_t)hostViewPtr;
+    std::string targetUrl = jstringToUtf8(env, embedUrl);
+    std::vector<std::string> blocked = jstringArrayToVector(env, blockedHosts);
+    auto embed = std::make_shared<WindowsEmbedWebView>();
+    try {
+        embed->initialize(hostHwnd, targetUrl, blocked);
+    } catch (const std::exception &error) {
+        embed->shutdown();
+        throwJavaError(env, error.what());
+        return 0;
+    }
+    auto *holder = new std::shared_ptr<WindowsEmbedWebView>(embed);
+    return (jlong)(intptr_t)holder;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_resizeEmbedWebView(
+    JNIEnv *,
+    jobject,
+    jlong embedHandle,
+    jint width,
+    jint height
+) {
+    auto embed = embedFromHandle(embedHandle);
+    if (embed) embed->resize(width, height);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_evalEmbedJavaScript(
+    JNIEnv *env,
+    jobject,
+    jlong embedHandle,
+    jstring script
+) {
+    auto embed = embedFromHandle(embedHandle);
+    if (embed) embed->evalJavaScript(jstringToUtf8(env, script));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_destroyEmbedWebView(
+    JNIEnv *,
+    jobject,
+    jlong embedHandle
+) {
+    if (embedHandle == 0) return;
+    auto *holder = reinterpret_cast<std::shared_ptr<WindowsEmbedWebView> *>(embedHandle);
+    std::shared_ptr<WindowsEmbedWebView> embed = *holder;
+    delete holder;
+    if (embed) embed->shutdown();
 }

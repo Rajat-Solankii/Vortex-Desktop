@@ -29,5 +29,23 @@ actual object ProfilePinCacheStorage {
             ?.commit()
     }
 
+    actual fun loadSecurityPayload(profileIndex: Int): String? =
+        preferences?.getString(securityKey(profileIndex), null)
+
+    actual fun saveSecurityPayload(profileIndex: Int, payload: String) {
+        preferences
+            ?.edit()
+            ?.putString(securityKey(profileIndex), payload)
+            ?.commit()
+    }
+
+    actual fun removeSecurityPayload(profileIndex: Int) {
+        preferences
+            ?.edit()
+            ?.remove(securityKey(profileIndex))
+            ?.commit()
+    }
+
     private fun payloadKey(profileIndex: Int): String = "profile_pin_cache_$profileIndex"
+    private fun securityKey(profileIndex: Int): String = "profile_pin_security_$profileIndex"
 }

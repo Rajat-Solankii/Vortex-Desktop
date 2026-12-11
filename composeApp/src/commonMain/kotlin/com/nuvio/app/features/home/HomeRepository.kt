@@ -17,6 +17,9 @@ import com.nuvio.app.features.collection.TmdbCollectionSourceResolver
 import com.nuvio.app.features.collection.catalogRouteKey
 import com.nuvio.app.features.collection.findCollectionCatalog
 import com.nuvio.app.features.servers.ServerCatalog
+import com.nuvio.app.features.taste.TasteCandidate
+import com.nuvio.app.features.taste.TasteRepository
+import com.nuvio.app.features.taste.TasteTmdb
 import com.nuvio.app.features.trakt.TraktPublicListSourceResolver
 import com.nuvio.app.features.watchprogress.CurrentDateProvider
 import com.nuvio.app.isDesktop
@@ -35,6 +38,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeout
 import kotlin.math.absoluteValue
 import kotlin.random.Random
 
@@ -61,7 +65,13 @@ object HomeRepository {
         definitions: List<HomeCatalogDefinition>? = null,
     ) {
         val activeAddons = addons.enabledAddons()
-        val requests = definitions ?: buildHomeCatalogDefinitions(activeAddons)
+        val requests = definitions ?: run {
+            TasteRepository.ensureLoaded()
+            val taste = TasteRepository.snapshot()
+            buildTasteHomeCatalogDefinitions(activeAddons, taste) +
+                buildHomeCatalogDefinitions(activeAddons) +
+                buildGenreRowHomeCatalogDefinitions(activeAddons, taste)
+        }
         currentDefinitions = requests
         val requestCacheKeys = requests.mapTo(mutableSetOf(), HomeCatalogDefinition::cacheKey)
         cachedSections = cachedSections.filterKeys(requestCacheKeys::contains)
@@ -106,7 +116,18 @@ object HomeRepository {
             val prioritizedRequests = prioritizeDefinitions(
                 definitions = requests,
                 snapshot = settingsSnapshot,
-            )
+            ).let { ordered ->
+                if (!isDesktop) ordered else ordered.sortedBy { definition ->
+                    val url = definition.manifestUrl
+                    when {
+                        definition.isTasteForYou -> 0
+                        url == com.nuvio.app.features.addons.VORTEX_CINEMETA && definition.catalogId == "top" && definition.genre == null -> 0
+                        url == com.nuvio.app.features.addons.VORTEX_ANIME && definition.catalogId == "vortex.anime" -> 0
+                        definition.genre != null -> 2
+                        else -> 1
+                    }
+                }
+            }
             val loadedSections = linkedMapOf<String, HomeCatalogSection>().apply {
                 putAll(cachedSections)
             }
@@ -134,7 +155,11 @@ object HomeRepository {
             val fetches = prioritizedRequests.map { request ->
                 launch {
                     slots.withPermit {
-                        finished.send(request to runCatching { request.toRow(forceRefresh = force) })
+                        val result = runCatching {
+                            if (isDesktop) withTimeout(9_000) { request.toRow(forceRefresh = force) }
+                            else request.toRow(forceRefresh = force)
+                        }
+                        finished.send(request to result)
                     }
                 }
             }
@@ -173,6 +198,7 @@ object HomeRepository {
                 cachedSections = loadedSections.toMap()
                 lastErrorMessage = firstErrorMessage
                 if (
+                    (isDesktop && result.getOrNull()?.section?.items?.isNotEmpty() == true) ||
                     (firstRowsReady && !firstRowsPublished) ||
                     (
                         firstRowsPublished &&
@@ -265,7 +291,21 @@ object HomeRepository {
             copy(items = items.reapplyCustomPosterUrls(posterPattern))
 
         val sections = currentDefinitions
-            .sortedBy { definition -> preferences[definition.key]?.order ?: Int.MAX_VALUE }
+            .sortedWith(
+                compareBy<HomeCatalogDefinition> { definition ->
+                    when {
+                        definition.isTasteForYou -> 0
+                        definition.genre != null -> 2
+                        else -> 1
+                    }
+                }.thenBy { definition ->
+                    if (definition.genre != null || definition.isTasteForYou) {
+                        0
+                    } else {
+                        preferences[definition.key]?.order ?: Int.MAX_VALUE
+                    }
+                },
+            )
             .mapNotNull { definition ->
                 val preference = preferences[definition.key]
                 if (preference?.enabled == false) return@mapNotNull null
@@ -328,10 +368,14 @@ object HomeRepository {
         serverConnectionId?.let { connectionId -> return LoadedHomeRow(toServerSection(connectionId)) }
         CustomPosterUrlRepository.ensureLoaded()
         val pattern = CustomPosterUrlRepository.patternForScreen(com.nuvio.app.core.poster.CustomPosterScreen.HOME)
+        if (isTasteForYou) {
+            return LoadedHomeRow(toTasteForYouSection(pattern))
+        }
         val page = fetchCatalogPage(
             manifestUrl = manifestUrl,
             type = type,
             catalogId = catalogId,
+            genre = genre,
             maxItems = if (isDesktop) DESKTOP_HOME_ROW_ITEM_LIMIT else HOME_CATALOG_PREVIEW_FETCH_LIMIT,
             forceRefresh = forceRefresh,
         )
@@ -346,6 +390,7 @@ object HomeRepository {
                     manifestUrl = manifestUrl,
                     contentType = type,
                     catalogId = catalogId,
+                    genre = genre,
                     supportsPagination = supportsPagination,
                 ),
                 items = emptyList(),
@@ -363,6 +408,7 @@ object HomeRepository {
                 manifestUrl = manifestUrl,
                 contentType = type,
                 catalogId = catalogId,
+                genre = genre,
                 supportsPagination = supportsPagination,
             ),
             items = items,
@@ -377,6 +423,49 @@ object HomeRepository {
                 null
             },
         )
+    }
+
+    private suspend fun HomeCatalogDefinition.toTasteForYouSection(posterPattern: String): HomeCatalogSection {
+        val taste = TasteRepository.snapshot()
+        val (movieRecs, seriesRecs) = coroutineScope {
+            val movies = async { TasteTmdb.similarTo("movie", taste.picks) }
+            val series = async { TasteTmdb.similarTo("series", taste.picks) }
+            movies.await() to series.await()
+        }
+        val interleaved = interleaveTasteCandidates(movieRecs, seriesRecs)
+            .map(TasteCandidate::toMetaPreview)
+            .distinctBy(MetaPreview::stableKey)
+            .take(if (isDesktop) DESKTOP_HOME_ROW_ITEM_LIMIT else HOME_CATALOG_PREVIEW_FETCH_LIMIT)
+        val items = if (posterPattern.isNotBlank()) interleaved.withCustomPosterUrls(posterPattern) else interleaved
+        return HomeCatalogSection(
+            key = key,
+            title = defaultTitle,
+            subtitle = addonName,
+            addonName = addonName,
+            target = CatalogTarget.Addon(
+                manifestUrl = manifestUrl,
+                contentType = type,
+                catalogId = catalogId,
+                supportsPagination = false,
+            ),
+            items = items,
+            availableItemCount = items.size,
+            hasMore = false,
+        )
+    }
+
+    private fun interleaveTasteCandidates(
+        movies: List<TasteCandidate>,
+        series: List<TasteCandidate>,
+    ): List<TasteCandidate> {
+        val m = movies.iterator()
+        val s = series.iterator()
+        return buildList(movies.size + series.size) {
+            while (m.hasNext() || s.hasNext()) {
+                if (m.hasNext()) add(m.next())
+                if (s.hasNext()) add(s.next())
+            }
+        }
     }
 
     /** Fetches the pages of a desktop row after the ones already loaded, up to the row limit. */
@@ -398,6 +487,7 @@ object HomeRepository {
                 manifestUrl = manifestUrl,
                 type = type,
                 catalogId = catalogId,
+                genre = genre,
                 skip = nextSkip,
                 maxItems = DESKTOP_HOME_ROW_ITEM_LIMIT - loadedItemCount - items.size,
                 forceRefresh = forceRefresh,

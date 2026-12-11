@@ -10,6 +10,9 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import com.nuvio.app.isDesktop
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -41,7 +44,7 @@ internal fun LibraryDownloadsButton(onClick: () -> Unit) {
     }.collectAsStateWithLifecycle()
     val hasUnseenCompleted by DownloadsRepository.hasUnseenCompleted.collectAsStateWithLifecycle()
 
-    IconButton(onClick = onClick) {
+    val icon: @Composable () -> Unit = {
         when {
             downloads.items.any { it.status == DownloadStatus.Downloading } -> FlowingDownloadIcon()
             hasUnseenCompleted -> DownloadIcon(
@@ -50,6 +53,14 @@ internal fun LibraryDownloadsButton(onClick: () -> Unit) {
             )
             else -> DownloadIcon(tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+    if (isDesktop) {
+        TextButton(onClick = onClick) {
+            icon()
+            Text(stringResource(Res.string.compose_settings_root_downloads_title))
+        }
+    } else {
+        IconButton(onClick = onClick, content = icon)
     }
 }
 

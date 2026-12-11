@@ -4,7 +4,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.features.party.PartyMedia
@@ -29,6 +31,7 @@ internal fun PlayerDestination(
     openExternalStreamUrl: (String) -> Boolean,
     onSystemBackHandlerChanged: (PlayerRoute, (() -> Unit)?) -> Unit,
     onOpenPartyMedia: (PartyMedia) -> Unit,
+    onOpenMeta: ((com.nuvio.app.features.home.MetaPreview) -> Unit)? = null,
 ) {
     val popBack = rememberGuardedPopBackStack(
         navController = navController,
@@ -43,16 +46,16 @@ internal fun PlayerDestination(
         Box(modifier = Modifier.fillMaxSize())
         return
     }
-    val currentFullscreen = com.nuvio.app.core.ui.isFullscreenActionActive()
-    val initialFullscreen = remember { currentFullscreen }
+    val latestFullscreen by rememberUpdatedState(com.nuvio.app.core.ui.isFullscreenActionActive())
+    val initialFullscreen = remember { latestFullscreen }
     val onBackBase = rememberGuardedPlayerPopBackStack(
         navController = navController,
         route = route,
         beforePop = ResumePromptRepository::markPlayerExitedNormally,
     )
-    val onBack = remember(onBackBase, initialFullscreen, currentFullscreen) {
+    val onBack = remember(onBackBase, initialFullscreen) {
         { releaseBeforeBack: com.nuvio.app.features.player.PlayerReleaseBeforeBack ->
-            if (currentFullscreen != initialFullscreen) {
+            if (latestFullscreen != initialFullscreen) {
                 com.nuvio.app.core.ui.toggleFullscreenAction()
             }
             onBackBase(releaseBeforeBack)
@@ -157,6 +160,7 @@ internal fun PlayerDestination(
             openExternalStreamUrl(url)
         },
         onOpenPartyMedia = onOpenPartyMedia,
+        onOpenMeta = onOpenMeta,
         modifier = Modifier.fillMaxSize(),
     )
 }

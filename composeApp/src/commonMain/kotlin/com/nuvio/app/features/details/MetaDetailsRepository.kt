@@ -450,6 +450,12 @@ object MetaDetailsRepository {
         fallbackItemId: String,
         fallbackItemType: String,
     ): MetaDetails {
+        if (fallbackItemId.startsWith("anilist:", ignoreCase = true) ||
+            meta.id.startsWith("anilist:", ignoreCase = true)
+        ) {
+            return meta.copy(moreLikeThisSource = null)
+        }
+
         TrackingSettingsRepository.ensureLoaded()
         TraktAuthRepository.ensureLoaded()
         TmdbSettingsRepository.ensureLoaded()
@@ -471,10 +477,13 @@ object MetaDetailsRepository {
                 log.w { "Failed to load Simkl related titles for ${meta.id}: ${error.message}" }
             }.getOrDefault(emptyList())
 
-            return meta.copy(
-                moreLikeThis = items,
-                moreLikeThisSource = MoreLikeThisSource.SIMKL.takeIf { items.isNotEmpty() },
-            )
+            if (items.isNotEmpty()) {
+                return meta.copy(
+                    moreLikeThis = items,
+                    moreLikeThisSource = MoreLikeThisSource.SIMKL,
+                )
+            }
+            return meta
         }
 
         // Trakt source
@@ -494,15 +503,22 @@ object MetaDetailsRepository {
                 log.w { "Failed to load Trakt related titles for ${meta.id}: ${error.message}" }
             }.getOrDefault(emptyList())
 
-            return meta.copy(
-                moreLikeThis = items,
-                moreLikeThisSource = MoreLikeThisSource.TRAKT.takeIf { items.isNotEmpty() },
-            )
+            if (items.isNotEmpty()) {
+                return meta.copy(
+                    moreLikeThis = items,
+                    moreLikeThisSource = MoreLikeThisSource.TRAKT,
+                )
+            }
+            return meta
         }
 
         val tmdbSettings = TmdbSettingsRepository.snapshot()
-        if (!tmdbSettings.enabled || !tmdbSettings.useMoreLikeThis) {
-            return meta.copy(moreLikeThis = emptyList(), moreLikeThisSource = null)
+        val hasTmdbKey = TmdbSettingsRepository.effectiveApiKey().isNotBlank()
+        if (!tmdbSettings.enabled || !tmdbSettings.useMoreLikeThis || !hasTmdbKey) {
+            // Preserve Cinemeta / AniList / addon moreLikeThis instead of wiping with emptyList()
+            return meta.copy(
+                moreLikeThisSource = meta.moreLikeThisSource.takeIf { meta.moreLikeThis.isNotEmpty() },
+            )
         }
 
         return meta.copy(
@@ -526,6 +542,11 @@ object MetaDetailsRepository {
         settings: com.nuvio.app.features.mdblist.MdbListSettings,
     ): Boolean {
         if (shouldFetchMdbListOnMetaScreen(meta, fallbackItemId, settings)) return true
+        if (fallbackItemId.startsWith("anilist:", ignoreCase = true) ||
+            meta.id.startsWith("anilist:", ignoreCase = true)
+        ) {
+            return false
+        }
         return shouldApplyMoreLikeThisSource(meta)
     }
 
@@ -537,10 +558,13 @@ object MetaDetailsRepository {
         val trackingSettings = TrackingSettingsRepository.uiState.value
         val isTraktAuthenticated = TraktAuthRepository.uiState.value.mode == TraktConnectionMode.CONNECTED
         val tmdbSettings = TmdbSettingsRepository.snapshot()
-        return shouldUseTraktMoreLikeThis(
-            isAuthenticated = isTraktAuthenticated,
-            source = trackingSettings.moreLikeThisSource,
-        ) || !tmdbSettings.enabled || !tmdbSettings.useMoreLikeThis || meta.moreLikeThisSource == null && meta.moreLikeThis.isNotEmpty()
+        val hasTmdbKey = TmdbSettingsRepository.effectiveApiKey().isNotBlank()
+        return shouldUseSimklMoreLikeThis(trackingSettings.moreLikeThisSource) ||
+            shouldUseTraktMoreLikeThis(
+                isAuthenticated = isTraktAuthenticated,
+                source = trackingSettings.moreLikeThisSource,
+            ) ||
+            (tmdbSettings.enabled && tmdbSettings.useMoreLikeThis && hasTmdbKey && meta.moreLikeThisSource == null && meta.moreLikeThis.isNotEmpty())
     }
 
     private fun buildMetaScreenSettingsFingerprint(

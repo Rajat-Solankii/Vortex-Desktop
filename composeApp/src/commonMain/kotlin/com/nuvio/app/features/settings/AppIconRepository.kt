@@ -32,7 +32,11 @@ internal object AppIconRepository {
         hasLoaded = true
         val savedKey = AppIconPlatform.loadSelectedIconKey()
         val savedIcon = AppIconOption.entries.firstOrNull { it.key == savedKey }
-        val selected = savedIcon ?: AppIconOption.fromPlatformName(AppIconPlatform.currentIconName())
+        val selected = if (AppIconPlatform.isSupported) {
+            savedIcon ?: AppIconOption.fromPlatformName(AppIconPlatform.currentIconName())
+        } else {
+            AppIconOption.ORIGINAL
+        }
         if (savedIcon == null && selected != AppIconOption.ORIGINAL) {
             AppIconPlatform.saveSelectedIconKey(selected.key)
         }

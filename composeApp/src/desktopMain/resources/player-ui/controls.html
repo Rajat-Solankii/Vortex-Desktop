@@ -146,7 +146,8 @@
     <div class="bottom-gradient"></div>
     <div class="pip-lock-overlay" id="pipLockOverlay" aria-hidden="true"></div>
     <button class="pip-lock-badge" id="pipLockBadge" type="button" aria-label="Unlock player controls" hidden>
-      <svg><use href="#icon-lock-open"></use></svg>
+      <span class="pip-lock-circle"><svg><use href="#icon-lock-open"></use></svg></span>
+      <span class="pip-lock-unlock-label" id="pipLockUnlockLabel">Tap to unlock</span>
     </button>
     <section class="opening-overlay" id="openingOverlay" aria-label="Opening player" aria-hidden="true">
       <img class="opening-artwork" id="openingArtwork" alt="">
@@ -202,15 +203,24 @@
 
       <section class="center-status" id="bufferingStatus" aria-label="Buffering" aria-hidden="true">
         <canvas class="center-spinner" aria-hidden="true"></canvas>
+        <span class="center-status-label" id="bufferingMessage">Buffering...</span>
       </section>
 
       <section class="playback-error" id="playbackError" aria-label="Playback error" aria-hidden="true">
         <div class="playback-error-content">
           <h1 class="playback-error-title" id="playbackErrorTitle">Playback error</h1>
           <p class="playback-error-message" id="playbackErrorMessage"></p>
-          <button class="playback-error-action" id="playbackErrorAction" type="button" data-command="back">
-            <span id="playbackErrorActionLabel">Go back</span>
-          </button>
+          <div class="playback-error-actions">
+            <button class="playback-error-action primary" id="playbackErrorNextServer" type="button" data-command="nextServer" hidden>
+              <span id="playbackErrorNextServerLabel">Next Server</span>
+            </button>
+            <button class="playback-error-action secondary" id="playbackErrorRetry" type="button" data-command="retryPlayback">
+              <span id="playbackErrorRetryLabel">Retry</span>
+            </button>
+            <button class="playback-error-action secondary" id="playbackErrorAction" type="button" data-command="back">
+              <span id="playbackErrorActionLabel">Go back</span>
+            </button>
+          </div>
         </div>
       </section>
 
@@ -274,10 +284,15 @@
           <span class="time-pill" id="duration">00:00</span>
         </div>
         <div class="action-row">
-          <div class="action-pill">
-            <button class="action playback-action" id="toggle" data-command="toggle" aria-label="Play">
-              <svg><use id="toggleIcon" href="#icon-play"></use></svg><span id="toggleLabel">Play</span>
+          <div class="vortex-transport" role="group" aria-label="Playback controls">
+            <button type="button" id="toggle" data-command="toggle" aria-label="Play">
+              <canvas class="toggle-spinner" id="toggleSpinner" aria-hidden="true" hidden></canvas>
+              <svg id="toggleSvg"><use id="toggleIcon" href="#icon-play"></use></svg>
             </button>
+            <button type="button" data-command="seekBack" aria-label="Back 10 seconds"><svg><use href="#icon-replay10"></use></svg></button>
+            <button type="button" data-command="seekForward" aria-label="Forward 10 seconds"><svg><use href="#icon-forward10"></use></svg></button>
+          </div>
+          <div class="action-pill">
             <button class="action optional" id="nextEpisodeButton" data-command="playNextEpisode" aria-label="Next episode" hidden>
               <svg><use href="#icon-skip-next"></use></svg><span id="nextEpisodeButtonLabel">Next episode</span>
             </button>
@@ -286,6 +301,7 @@
             <button class="action" data-command="subtitles"><svg><use href="#icon-subs"></use></svg><span id="subtitlesLabel">Subs</span></button>
             <button class="action" data-command="audio"><svg><use href="#icon-audio"></use></svg><span id="audioLabel">Audio</span></button>
             <button class="action optional" id="sourcesButton" data-command="sources"><svg><use href="#icon-source"></use></svg><span id="sourcesLabel">Sources</span></button>
+            <button class="action" id="downloadPlayback" data-command="downloadPlayback" type="button"><span>Download</span></button>
             <button class="action optional" id="episodesButton" data-command="episodes"><svg><use href="#icon-episodes"></use></svg><span id="episodesLabel">Episodes</span></button>
             <button class="action optional" id="chaptersButton" data-command="chapters" hidden><svg><use href="#icon-chapters"></use></svg><span id="chaptersLabel">Chapters</span></button>
             <button class="action optional" id="streamInfoButton" data-command="streamInfo"><svg><use href="#icon-info"></use></svg><span id="streamInfoLabel">Stream info</span></button>

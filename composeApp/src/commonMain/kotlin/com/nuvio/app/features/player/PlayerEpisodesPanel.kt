@@ -44,6 +44,7 @@ import com.nuvio.app.core.format.formatReleaseDateForDisplay
 import com.nuvio.app.core.ui.NuvioAnimatedWatchedBadge
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.isDesktop
 import com.nuvio.app.features.details.MetaVideo
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.StreamsUiState
@@ -88,6 +89,8 @@ fun PlayerEpisodesPanel(
     PlayerSidePanel(
         visible = visible,
         onDismiss = onDismiss,
+        modal = !isDesktop,
+        animate = !isDesktop,
         modifier = modifier,
     ) {
         Column(

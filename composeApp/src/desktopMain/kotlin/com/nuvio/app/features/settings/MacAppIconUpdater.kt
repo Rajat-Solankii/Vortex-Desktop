@@ -14,14 +14,14 @@ internal object MacAppIconUpdater {
             } finally {
                 onComplete()
             }
-        }, "Nuvio macOS app icon updater").apply { isDaemon = false }.start()
+        }, "Vortex macOS app icon updater").apply { isDaemon = false }.start()
     }
 
     private fun update(icon: AppIconOption) {
         if (DesktopHostOs.current != DesktopHostOs.MACOS) return
         runCatching {
             val appBundle = applicationBundle() ?: return@runCatching
-            val destination = appBundle.resolve("Contents/Resources/nuvio-app-icon.icns")
+            val destination = appBundle.resolve("Contents/Resources/Vortex.icns")
             val resource = "icons/app-icon-${icon.key}-transparent.icns"
             Thread.currentThread().contextClassLoader.getResourceAsStream(resource)?.use { input ->
                 Files.copy(input, destination, StandardCopyOption.REPLACE_EXISTING)
@@ -37,7 +37,7 @@ internal object MacAppIconUpdater {
                 ProcessBuilder("open", appBundle.toString()).start()
                 kotlin.system.exitProcess(0)
             }
-        }, "Nuvio macOS app restart").apply {
+        }, "Vortex macOS app restart").apply {
             isDaemon = false
             start()
         }

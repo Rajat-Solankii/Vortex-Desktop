@@ -20,6 +20,8 @@ import com.nuvio.app.features.player.skip.NextEpisodeInfo
 import com.nuvio.app.features.player.skip.SkipInterval
 import com.nuvio.app.features.streams.StreamsUiState
 import com.nuvio.app.features.tracking.TrackingMediaReference
+import com.nuvio.app.features.vortex.VortexMediaExtractor
+import com.nuvio.app.features.vortex.VortexServer
 import com.nuvio.app.features.watched.WatchedUiState
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.features.watchprogress.WatchProgressUiState
@@ -298,6 +300,12 @@ internal class PlayerScreenRuntime(
     var pendingP2pSwitch by mutableStateOf<PendingPlayerP2pSwitch?>(null)
     var credentialRefreshJob by mutableStateOf<Job?>(null)
     var credentialRefreshAttemptedSourceUrl by mutableStateOf<String?>(null)
+    /** True once the active video has decoded or buffered playback, preserved across server switches for that video. */
+    var hasPlaybackStartedForVideo by mutableStateOf(false)
+    var playbackStartedVideoKey: String? = null
+    var sameServerErrorRefreshVideoKey: String? = null
+    val sameServerErrorRefreshTriedUrls = mutableSetOf<String>()
+    var midPlaybackRecoveryActive by mutableStateOf(false)
     /** URL opened from the reuse-last-link cache; it is refreshed after a playback error even without a token. */
     var linkCacheSourceUrl: String? = args.sourceUrl.takeIf { args.sourceFromLinkCache && it.isNotBlank() }
     /** URL picked by auto source selection; only this source falls back to the next match on failure. */
@@ -305,6 +313,9 @@ internal class PlayerScreenRuntime(
     var sourceFallbackAttempts = 0
     val sourceFallbackTriedKeys = mutableSetOf<String>()
     var sourceFallbackJob: Job? = null
+    val errorNextServerTriedUrls = mutableSetOf<String>()
+    val errorNextServerTriedKeys = mutableSetOf<String>()
+    var retryNonce by mutableStateOf(0)
     /** Automatic Usenet fallback of the release playing now, from the stream screen or a source switch. */
     var usenetFallbackSession: UsenetFallbackSession? = null
     var usenetFallbackJob: Job? = null
@@ -371,4 +382,21 @@ internal class PlayerScreenRuntime(
     var lastResetSourcePlaybackIdentity: PlaybackKey? = null
     var lastAddonSubtitleSourceIdentity: PlaybackKey? = null
     var lastResetVideoIdentity: String? = null
+    var serverAttemptsVideoIdentity: String? = null
+
+    var activeVortexEmbedUrl by mutableStateOf<String?>(
+        sourceUrl.takeIf { VortexMediaExtractor.isResolvableUrl(it) }
+            ?: args.stream?.externalUrl?.takeIf { VortexMediaExtractor.isResolvableUrl(it) },
+    )
+    val triedVortexServers = mutableSetOf<VortexServer>()
+    val triedAnilumosUrls = mutableSetOf<String>()
+    var vortexExtractionJob by mutableStateOf<Job?>(null)
+    var isExtractingStream by mutableStateOf(VortexMediaExtractor.isResolvableUrl(sourceUrl))
+    var extractionServerLabel by mutableStateOf<String?>(null)
+    var webFallbackEmbedUrl by mutableStateOf<String?>(null)
+    var webFallbackLoading by mutableStateOf(false)
+    var webFallbackBlockedCount by mutableStateOf(0)
+    var isPlayerFullscreen by mutableStateOf(false)
+    var enteredOsFullscreenByPlayer by mutableStateOf(false)
+    var isOsFullscreen by mutableStateOf(false)
 }

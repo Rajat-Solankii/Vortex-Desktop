@@ -422,7 +422,7 @@ fun SettingsScreen(
 
         if (isSelectedTab || page == SettingsPage.Root) {
             pageStateHolder.SaveableStateProvider("content") {
-                if (maxWidth >= 960.dp) {
+                if (maxWidth >= 960.dp && !isDesktop) {
                     TabletSettingsScreen(
                         page = page,
                         topChromePadding = topChromePadding,
@@ -703,6 +703,15 @@ private fun MobileSettingsScreen(
                 }
                 SettingsPage.Account -> accountSettingsContent(
                     isTablet = false,
+                )
+                SettingsPage.Taste -> tasteSettingsContent(
+                    isTablet = isTabletLayout,
+                )
+                SettingsPage.Sources -> sourcesSettingsContent(
+                    isTablet = isTabletLayout,
+                )
+                SettingsPage.GenreRows -> genreRowsSettingsContent(
+                    isTablet = isTabletLayout,
                 )
                 SettingsPage.SupportersContributors -> {
                     if (AppFeaturePolicy.supportersContributorsPageEnabled) {
@@ -1149,6 +1158,15 @@ private fun TabletSettingsScreen(
                             }
                         }
                         SettingsPage.Account -> accountSettingsContent(
+                            isTablet = true,
+                        )
+                        SettingsPage.Taste -> tasteSettingsContent(
+                            isTablet = true,
+                        )
+                        SettingsPage.Sources -> sourcesSettingsContent(
+                            isTablet = true,
+                        )
+                        SettingsPage.GenreRows -> genreRowsSettingsContent(
                             isTablet = true,
                         )
                         SettingsPage.SupportersContributors -> {

@@ -35,6 +35,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.controller.audio.ControllerSoundSettings
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.features.addons.PenguPlaySource
 import com.nuvio.app.features.p2p.P2pSettingsRepository
 import com.nuvio.app.features.player.PlayerSettingsRepository
 import com.nuvio.app.isDesktop
@@ -119,6 +120,9 @@ internal fun settingsSearchEntries(
     val collectionsPage = stringResource(Res.string.collections_header)
     val tmdbPage = stringResource(Res.string.compose_settings_page_tmdb_enrichment)
     val mdbListPage = stringResource(Res.string.compose_settings_page_mdblist_ratings)
+    val sourcesPage = stringResource(Res.string.settings_sources_title)
+    val tastePage = stringResource(Res.string.taste_settings_title)
+    val genreRowsPage = stringResource(Res.string.genre_rows_title)
 
     val categories = SettingsCategory.entries.associateWith { stringResource(it.labelRes) }
     val pageTitles = SettingsPage.entries.associateWith { stringResource(it.titleRes) }
@@ -207,6 +211,20 @@ internal fun settingsSearchEntries(
         category = accountCategory,
     )
     addPage(
+        page = SettingsPage.Taste,
+        key = "taste",
+        title = tastePage,
+        description = stringResource(Res.string.taste_settings_description),
+        category = accountCategory,
+    )
+    addPage(
+        page = SettingsPage.GenreRows,
+        key = "genre-rows",
+        title = genreRowsPage,
+        description = stringResource(Res.string.genre_rows_description),
+        category = generalCategory,
+    )
+    addPage(
         page = SettingsPage.TraktAuthentication,
         key = "tracking",
         title = trackingPage,
@@ -267,6 +285,28 @@ internal fun settingsSearchEntries(
         key = "playback",
         title = playbackPage,
         description = stringResource(Res.string.settings_playback_subtitle),
+    )
+    addPage(
+        page = SettingsPage.Sources,
+        key = "sources",
+        title = sourcesPage,
+        description = stringResource(Res.string.settings_sources_description),
+    )
+    addRow(
+        page = SettingsPage.Sources,
+        key = "sources-vortex",
+        title = stringResource(Res.string.sources_vortex_title),
+        description = stringResource(Res.string.sources_vortex_description),
+        pageLabel = sourcesPage,
+        section = sourcesPage,
+    )
+    addRow(
+        page = SettingsPage.Sources,
+        key = "sources-pengu",
+        title = PenguPlaySource.NAME,
+        description = stringResource(Res.string.sources_pengu_help),
+        pageLabel = sourcesPage,
+        section = PenguPlaySource.NAME,
     )
     addPage(
         page = SettingsPage.Streams,
@@ -403,13 +443,15 @@ internal fun settingsSearchEntries(
             section = stringResource(Res.string.settings_appearance_nav_bar_style),
         )
     }
-    addRow(
-        page = SettingsPage.Appearance,
-        key = "app-icon",
-        title = stringResource(Res.string.settings_appearance_app_icon),
-        pageLabel = appearancePage,
-        section = stringResource(Res.string.settings_appearance_section_display),
-    )
+    if (AppIconPlatform.isSupported) {
+        addRow(
+            page = SettingsPage.Appearance,
+            key = "app-icon",
+            title = stringResource(Res.string.settings_appearance_app_icon),
+            pageLabel = appearancePage,
+            section = stringResource(Res.string.settings_appearance_section_display),
+        )
+    }
     if (!isIos) {
         addRow(
             page = SettingsPage.Layout,
@@ -1255,7 +1297,7 @@ private fun SettingsSearchEmptyState(isTablet: Boolean) {
     }
 }
 
-private fun settingsSearchResults(
+internal fun settingsSearchResults(
     query: String,
     entries: List<SettingsSearchEntry>,
 ): List<SettingsSearchEntry> {

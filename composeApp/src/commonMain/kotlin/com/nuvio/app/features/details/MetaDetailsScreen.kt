@@ -229,6 +229,13 @@ fun MetaDetailsScreen(
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     modifier: Modifier = Modifier,
 ) {
+    LaunchedEffect(type, id) {
+        if (id.startsWith("anilist:", ignoreCase = true) ||
+            (!type.equals("series", ignoreCase = true) && !type.equals("tv", ignoreCase = true))
+        ) {
+            com.nuvio.app.features.streams.PlaybackPrewarm.prewarmPlayback(type, id, season = null, episode = null)
+        }
+    }
     val playbackAvailability = rememberPlaybackAvailability()
     val shuffleProfile by remember {
         EpisodeShuffleRepository.ensureLoaded()

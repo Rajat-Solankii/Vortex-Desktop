@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Genre rows settings -->
+    <string name="genre_rows_title">Customize genre rows</string>
+    <string name="genre_rows_description">Choose and reorder the genre rows on Home</string>
+    <string name="genre_rows_on_home">On Home, in this order</string>
+    <string name="genre_rows_available">Available genres</string>
+
+    <!-- Sources -->
+    <string name="settings_sources_title">Sources</string>
+    <string name="settings_sources_description">Where Vortex finds streams</string>
+    <string name="sources_vortex_title">Vortex servers</string>
+    <string name="sources_vortex_description">Built in · always on</string>
+    <string name="sources_pengu_disabled">Disabled · add your PenguPlay link to enable</string>
+    <string name="sources_pengu_enabled">Enabled · streams show as a separate group</string>
+    <string name="sources_pengu_off">Off · your link is saved</string>
+    <string name="sources_pengu_link_label">PenguPlay addon link</string>
+    <string name="sources_pengu_help">Sign in to PenguPlay, copy your personal addon link (it ends in manifest.json) and paste it here. Without a signed-in link PenguPlay only returns a "You must sign in" stream.</string>
+    <string name="sources_pengu_open_site">Open pengu.uk</string>
+    <string name="sources_pengu_save">Save link</string>
+    <string name="sources_pengu_remove">Remove link</string>
+    <string name="sources_pengu_invalid">That isn't a pengu.uk link</string>
+    <string name="sources_pengu_saved">Saved. Your link is hidden for privacy.</string>
+
+    <!-- Settings root hub -->
+    <string name="settings_root_settings_label">Settings</string>
+    <string name="settings_root_profile_switch">Switch profile</string>
+    <string name="settings_root_playback_tile">Playback</string>
+    <string name="settings_root_subtitles_tile">Subtitles</string>
+</resources>

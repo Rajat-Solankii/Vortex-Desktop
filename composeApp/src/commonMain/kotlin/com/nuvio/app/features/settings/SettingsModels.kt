@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.ui.graphics.vector.ImageVector
 import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.taste_settings_title
 import nuvio.composeapp.generated.resources.compose_settings_category_about
 import nuvio.composeapp.generated.resources.compose_settings_category_general
 import nuvio.composeapp.generated.resources.compose_settings_page_account
@@ -98,6 +99,11 @@ internal enum class SettingsPage(
     ),
     Account(
         titleRes = Res.string.compose_settings_page_account,
+        category = SettingsCategory.You,
+        parentPage = Root,
+    ),
+    Taste(
+        titleRes = Res.string.taste_settings_title,
         category = SettingsCategory.You,
         parentPage = Root,
     ),
@@ -281,6 +287,16 @@ internal enum class SettingsPage(
         category = SettingsCategory.Services,
         parentPage = Root,
     ),
+    Sources(
+        titleRes = Res.string.settings_sources_title,
+        category = SettingsCategory.Watch,
+        parentPage = Root,
+    ),
+    GenreRows(
+        titleRes = Res.string.genre_rows_title,
+        category = SettingsCategory.Look,
+        parentPage = Root,
+    ),
 }
 
 internal val SettingsPage.opensInlineOnTablet: Boolean
@@ -299,6 +315,7 @@ internal val SettingsPage.icon: ImageVector
     get() = when (this) {
         SettingsPage.Root -> Icons.Rounded.Settings
         SettingsPage.Account -> Icons.Default.Person
+        SettingsPage.Taste -> Icons.Default.Favorite
         SettingsPage.SupportersContributors -> Icons.Default.Favorite
         SettingsPage.LicensesAttributions -> Icons.Default.Info
         SettingsPage.Playback -> Icons.Rounded.PlayArrow
@@ -337,4 +354,6 @@ internal val SettingsPage.icon: ImageVector
         SettingsPage.PlaybackVideo -> Icons.Default.VideoSettings
         SettingsPage.PlaybackBuffer -> Icons.Default.NetworkCheck
         SettingsPage.PlaybackP2p -> Icons.Default.Hub
+        SettingsPage.Sources -> Icons.Default.Dns
+        SettingsPage.GenreRows -> Icons.Default.Dashboard
     }

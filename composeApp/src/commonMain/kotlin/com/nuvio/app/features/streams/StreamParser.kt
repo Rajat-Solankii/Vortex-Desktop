@@ -1,5 +1,6 @@
 package com.nuvio.app.features.streams
 
+import com.nuvio.app.features.addons.PenguPlaySource
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -27,6 +28,12 @@ object StreamParser {
             val url = obj.string("url")
             val infoHash = obj.string("infoHash")
             val externalUrl = obj.string("externalUrl")
+            val penguPlay = addonName.contains("pengu", ignoreCase = true) || addonId.contains("pengu", ignoreCase = true)
+            if (penguPlay && url == null && infoHash == null && externalUrl != null &&
+                listOfNotNull(obj.string("name"), obj.string("title")).any {
+                    it.contains("support", ignoreCase = true) || it.contains("donate", ignoreCase = true)
+                }
+            ) return@mapNotNull null
             val ytId = obj.string("ytId")?.trim()?.takeIf { it.isNotEmpty() }
             val clientResolve = obj.objectValue("clientResolve")?.toClientResolve()
             val nzbUrl = obj.string("nzbUrl")?.trim()?.takeIf { it.isNotEmpty() }
@@ -40,7 +47,7 @@ object StreamParser {
             val proxyHeaders = hintsObj
                 ?.objectValue("proxyHeaders")
                 ?.toProxyHeaders()
-            StreamItem(
+            val item = StreamItem(
                 name = obj.string("name"),
                 title = obj.string("title"),
                 description = obj.string("description") ?: obj.string("title"),
@@ -69,6 +76,8 @@ object StreamParser {
                     clearKeys = hintsObj?.get("clearKeys").toStreamClearKeys(),
                 ),
             )
+            if (PenguPlaySource.isPromoStream(addonId, item)) return@mapNotNull null
+            item
         }
     }
 

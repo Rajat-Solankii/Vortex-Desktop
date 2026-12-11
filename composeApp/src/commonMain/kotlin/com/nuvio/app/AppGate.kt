@@ -346,7 +346,7 @@ internal fun AppGate(
                 profileSelectionLoading = false
                 return@launch
             }
-            selectProfile(profile, sync = authState is AuthState.Authenticated)
+            selectProfile(profile, sync = (authState as? AuthState.Authenticated)?.isAnonymous == false)
             gateScreen = AppGateScreen.Main.name
             if (!renderMainContent) {
                 onActivate?.invoke(AppScreenTab.Home)
@@ -424,7 +424,10 @@ internal fun AppGate(
                     cachedProfileEntry?.cancel()
                     ProfileRepository.clearInMemory()
                     profileSelectionLoading = false
-                    gateScreen = AppGateScreen.Auth.name
+                    AuthRepository.signInAnonymously()
+                    if (gateScreen == AppGateScreen.Auth.name) {
+                        gateScreen = AppGateScreen.Loading.name
+                    }
                 }
             }
             is AuthState.Authenticated -> {
@@ -435,7 +438,10 @@ internal fun AppGate(
                 // pulls the profile from the server once the session is authenticated.
                 cachedProfileEntry?.join()
                 if (gateScreen == AppGateScreen.Loading.name || gateScreen == AppGateScreen.Auth.name) {
-                    enterProfileGate(ProfileRepository.state.value.profiles, syncOnEnter = true)
+                    enterProfileGate(
+                        profiles = ProfileRepository.state.value.profiles,
+                        syncOnEnter = !authenticatedState.isAnonymous,
+                    )
                 }
             }
         }
@@ -461,7 +467,7 @@ internal fun AppGate(
             gateScreen == AppGateScreen.ProfileSelection.name
         ) {
             rememberedStartupProfile(profileState.profiles)?.let { profile ->
-                selectProfile(profile, sync = true)
+                selectProfile(profile, sync = (authState as? AuthState.Authenticated)?.isAnonymous == false)
                 gateScreen = AppGateScreen.Main.name
                 autoSkipProfileSelection = false
                 return@LaunchedEffect
@@ -472,7 +478,7 @@ internal fun AppGate(
             val onlyProfile = profileState.profiles.first()
             if (onlyProfile.pinEnabled) return@LaunchedEffect
 
-            selectProfile(onlyProfile, sync = true)
+            selectProfile(onlyProfile, sync = (authState as? AuthState.Authenticated)?.isAnonymous == false)
             gateScreen = AppGateScreen.Main.name
             autoSkipProfileSelection = false
         }
@@ -592,6 +598,32 @@ internal fun AppGate(
                     }
                 }
             }
+        }
+
+        val setupState by remember {
+            com.nuvio.app.features.taste.TasteRepository.ensureLoaded()
+            com.nuvio.app.features.taste.TasteRepository.setup
+        }.collectAsStateWithLifecycle()
+        val tasteState by com.nuvio.app.features.taste.TasteRepository.taste.collectAsStateWithLifecycle()
+        val needsSetup = !setupState.setupCompleted &&
+            gateScreen != AppGateScreen.Loading.name &&
+            gateScreen != AppGateScreen.Auth.name
+        val needsTaste = !tasteState.completed &&
+            gateScreen == AppGateScreen.Main.name &&
+            !profileSelectionLoading
+        androidx.compose.animation.AnimatedVisibility(
+            visible = needsSetup || needsTaste,
+            enter = fadeIn(tween(300)),
+            exit = fadeOut(tween(400)),
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(NuvioTokens.Z.dialog + 1f),
+        ) {
+            com.nuvio.app.features.taste.SetupFlowOverlay(
+                needsSetup = needsSetup,
+                needsTaste = needsTaste,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
 
         androidx.compose.animation.AnimatedVisibility(

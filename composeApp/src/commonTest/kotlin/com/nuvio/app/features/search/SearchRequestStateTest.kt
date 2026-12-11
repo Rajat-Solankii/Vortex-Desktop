@@ -1,11 +1,17 @@
 package com.nuvio.app.features.search
 
+import com.nuvio.app.features.addons.AddonCatalog
+import com.nuvio.app.features.addons.AddonExtraProperty
 import com.nuvio.app.features.addons.AddonManifest
 import com.nuvio.app.features.addons.AddonResource
 import com.nuvio.app.features.addons.ManagedAddon
+import com.nuvio.app.features.addons.VORTEX_ANIME
+import com.nuvio.app.features.addons.VORTEX_CINEMETA
+import com.nuvio.app.features.home.MetaPreview
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SearchRequestStateTest {
@@ -101,6 +107,91 @@ class SearchRequestStateTest {
         } finally {
             SearchRepository.reset()
         }
+    }
+
+    @Test
+    fun `discover defaults to combined All catalog spanning movie series and anime without type filter`() {
+        val cinemeta = ManagedAddon(
+            manifestUrl = VORTEX_CINEMETA,
+            manifest = AddonManifest(
+                id = "cinemeta",
+                name = "Cinemeta",
+                description = "",
+                version = "1.0.0",
+                resources = listOf(AddonResource(name = "catalog", types = listOf("movie", "series"))),
+                types = listOf("movie", "series"),
+                catalogs = listOf(
+                    AddonCatalog(
+                        type = "movie",
+                        id = "top",
+                        name = "Popular",
+                        extra = listOf(AddonExtraProperty(name = "genre", options = listOf("Action", "Sci-Fi"))),
+                    ),
+                    AddonCatalog(
+                        type = "series",
+                        id = "top",
+                        name = "Popular",
+                        extra = listOf(AddonExtraProperty(name = "genre", options = listOf("Drama", "Sci-Fi"))),
+                    ),
+                ),
+                transportUrl = VORTEX_CINEMETA,
+            ),
+        )
+        val anime = ManagedAddon(
+            manifestUrl = VORTEX_ANIME,
+            manifest = AddonManifest(
+                id = "anilist",
+                name = "AniList",
+                description = "",
+                version = "1.0.0",
+                resources = listOf(AddonResource(name = "catalog", types = listOf("series"))),
+                types = listOf("series"),
+                catalogs = listOf(
+                    AddonCatalog(
+                        type = "series",
+                        id = "vortex.anime",
+                        name = "Trending Anime",
+                        extra = listOf(AddonExtraProperty(name = "genre", options = listOf("Action", "Fantasy"))),
+                    ),
+                ),
+                transportUrl = VORTEX_ANIME,
+            ),
+        )
+
+        try {
+            SearchRepository.reset()
+            SearchRepository.refreshDiscover(addons = listOf(cinemeta, anime))
+
+            val state = SearchRepository.discoverUiState.value
+            assertTrue(state.typeOptions.isEmpty())
+            assertNull(state.selectedType)
+            assertEquals(ALL_DISCOVER_CATALOG_KEY, state.selectedCatalogKey)
+            assertTrue(state.selectedCatalog?.isAllCombined == true)
+            assertEquals(
+                listOf(
+                    ALL_DISCOVER_CATALOG_KEY,
+                    "cinemeta:movie:top",
+                    "cinemeta:series:top",
+                    "anilist:series:vortex.anime",
+                ),
+                state.catalogOptions.map(DiscoverCatalogOption::key),
+            )
+            assertEquals(listOf("Action", "Sci-Fi", "Drama", "Fantasy"), state.genreOptions)
+        } finally {
+            SearchRepository.reset()
+        }
+    }
+
+    @Test
+    fun `round robin discover items interleaves and deduplicates across types`() {
+        val m1 = MetaPreview(id = "tt1", type = "movie", name = "M1")
+        val m2 = MetaPreview(id = "tt2", type = "movie", name = "M2")
+        val s1 = MetaPreview(id = "tt3", type = "series", name = "S1")
+        val a1 = MetaPreview(id = "anilist:1", type = "series", name = "A1")
+
+        val merged = roundRobinDiscoverItems(listOf(listOf(m1, m2), listOf(s1, m1), listOf(a1)))
+
+        assertEquals(listOf(m1, s1, a1, m2), merged)
     }
 
     @Test

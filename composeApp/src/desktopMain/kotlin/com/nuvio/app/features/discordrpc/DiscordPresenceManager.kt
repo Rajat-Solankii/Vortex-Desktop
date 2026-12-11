@@ -91,10 +91,10 @@ internal object DiscordPresenceManager {
     }
 }
 
-// Shown when nothing has been published yet, so the profile still reads "Watching Nuvio".
+// Shown when nothing has been published yet, so the profile still reads "Watching Vortex".
 private val IdleActivity = DiscordActivity(
     type = WatchingActivityType,
-    details = "Browsing Nuvio",
+    details = "Browsing Vortex",
 )
 
 private fun String.toDiscordEpisodeLabel(): String {

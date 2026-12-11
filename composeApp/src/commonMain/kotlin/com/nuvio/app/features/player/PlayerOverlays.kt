@@ -1,7 +1,10 @@
 package com.nuvio.app.features.player
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -285,72 +288,121 @@ internal fun PauseMetadataOverlay(
 internal fun ErrorModal(
     message: String,
     onPlayWithoutAudio: (() -> Unit)? = null,
+    onOpenWebPlayer: (() -> Unit)? = null,
+    onTryNextServer: (() -> Unit)? = null,
+    onRetry: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
-    Box(
+    val hasBackupAction = onPlayWithoutAudio != null || onOpenWebPlayer != null || onTryNextServer != null || onRetry != null
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.9f)),
+            .background(Color.Black.copy(alpha = 0.88f)),
         contentAlignment = Alignment.Center,
     ) {
+        val compact = maxHeight < 300.dp || maxWidth < 460.dp
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 32.dp),
+                .padding(horizontal = if (compact) 18.dp else 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 16.dp),
         ) {
             Text(
                 text = stringResource(Res.string.compose_player_playback_error),
-                style = MaterialTheme.nuvioTypeScale.displaySm.copy(fontWeight = FontWeight.Bold),
+                style = if (compact) {
+                    MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                } else {
+                    MaterialTheme.nuvioTypeScale.displaySm.copy(fontWeight = FontWeight.Bold)
+                },
                 color = Color.White,
                 textAlign = TextAlign.Center,
             )
             Text(
                 text = message,
-                style = MaterialTheme.nuvioTypeScale.bodyLg.copy(lineHeight = 24.sp),
-                color = Color.White.copy(alpha = 0.72f),
+                style = if (compact) {
+                    MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp)
+                } else {
+                    MaterialTheme.nuvioTypeScale.bodyLg.copy(lineHeight = 24.sp)
+                },
+                color = Color.White.copy(alpha = 0.76f),
                 textAlign = TextAlign.Center,
-                maxLines = 4,
+                maxLines = if (compact) 2 else 4,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (onPlayWithoutAudio != null) {
-                Surface(
-                    modifier = Modifier
-                        .widthIn(min = 180.dp, max = 260.dp)
-                        .clickable(onClick = onPlayWithoutAudio),
-                    color = MaterialTheme.colorScheme.primary,
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Text(
-                        text = stringResource(Res.string.compose_player_play_without_audio),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 12.dp),
-                        style = MaterialTheme.nuvioTypeScale.bodyLg.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        textAlign = TextAlign.Center,
+            Row(
+                modifier = Modifier
+                    .padding(top = if (compact) 2.dp else 4.dp)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onPlayWithoutAudio != null) {
+                    ErrorActionButton(
+                        label = stringResource(Res.string.compose_player_play_without_audio),
+                        primary = true,
+                        compact = compact,
+                        onClick = onPlayWithoutAudio,
                     )
                 }
-            }
-            Surface(
-                modifier = Modifier
-                    .padding(top = 4.dp)
-                    .widthIn(min = 180.dp, max = 260.dp)
-                    .clickable(onClick = onDismiss),
-                color = MaterialTheme.colorScheme.primary,
-                shape = RoundedCornerShape(12.dp),
-            ) {
-                Text(
-                    text = stringResource(Res.string.compose_player_go_back),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 12.dp),
-                    style = MaterialTheme.nuvioTypeScale.bodyLg.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    textAlign = TextAlign.Center,
+                if (onTryNextServer != null) {
+                    ErrorActionButton(
+                        label = "Next Server",
+                        primary = onPlayWithoutAudio == null,
+                        compact = compact,
+                        onClick = onTryNextServer,
+                    )
+                }
+                if (onOpenWebPlayer != null) {
+                    ErrorActionButton(
+                        label = "Web Player",
+                        primary = onPlayWithoutAudio == null && onTryNextServer == null,
+                        compact = compact,
+                        onClick = onOpenWebPlayer,
+                    )
+                }
+                if (onRetry != null) {
+                    ErrorActionButton(
+                        label = "Retry",
+                        primary = onPlayWithoutAudio == null && onTryNextServer == null && onOpenWebPlayer == null,
+                        compact = compact,
+                        onClick = onRetry,
+                    )
+                }
+                ErrorActionButton(
+                    label = stringResource(Res.string.compose_player_go_back),
+                    primary = !hasBackupAction,
+                    compact = compact,
+                    onClick = onDismiss,
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun ErrorActionButton(
+    label: String,
+    primary: Boolean,
+    compact: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.clickable(onClick = onClick),
+        color = if (primary) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.14f),
+        border = if (primary) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+        shape = RoundedCornerShape(10.dp),
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.padding(
+                horizontal = if (compact) 14.dp else 18.dp,
+                vertical = if (compact) 8.dp else 11.dp,
+            ),
+            style = (if (compact) MaterialTheme.typography.labelLarge else MaterialTheme.nuvioTypeScale.bodyLg)
+                .copy(fontWeight = FontWeight.SemiBold),
+            color = if (primary) MaterialTheme.colorScheme.onPrimary else Color.White,
+            maxLines = 1,
+        )
     }
 }

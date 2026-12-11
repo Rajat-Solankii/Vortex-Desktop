@@ -61,6 +61,8 @@ import com.nuvio.app.features.addons.AddonRepository
 import com.nuvio.app.features.addons.firstEnabledManifestError
 import com.nuvio.app.features.addons.hasPendingEnabledManifests
 import com.nuvio.app.features.home.HomeCatalogSettingsRepository
+import com.nuvio.app.features.home.HomeContentMode
+import com.nuvio.app.features.home.includes
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.buildAddonCatalogRefreshSignature
 import com.nuvio.app.features.home.components.HomeCatalogRowSection
@@ -104,6 +106,7 @@ fun SearchScreen(
     onPosterLongClick: ((MetaPreview) -> Unit)? = null,
     searchFocusRequestCount: Int = 0,
     scrollToTopRequests: Flow<Unit> = emptyFlow(),
+    homeMode: HomeContentMode? = null,
 ) {
     val focusRequester = remember { FocusRequester() }
     var isSearchFocused by remember { mutableStateOf(false) }
@@ -147,6 +150,9 @@ fun SearchScreen(
     var query by rememberSaveable { mutableStateOf("") }
     var lastRequestedQuery by rememberSaveable { mutableStateOf<String?>(null) }
     var observedOfflineState by remember { mutableStateOf(false) }
+    val visibleSearchSections = remember(uiState.sections, homeMode) {
+        homeMode?.let { mode -> uiState.sections.filter(mode::includes) } ?: uiState.sections
+    }
     val discoverInFocus by remember(query, listState) {
         derivedStateOf {
             query.isBlank() && listState.firstVisibleItemIndex > 0
@@ -165,12 +171,12 @@ fun SearchScreen(
     }
     val addonManifestsLoading = addonsUiState.addons.hasPendingEnabledManifests()
 
-    ScreenActivityEffect(addonRefreshKey, homeCatalogSettingsUiState.hideUnreleasedContent) { screenActive ->
+    ScreenActivityEffect(addonRefreshKey, homeCatalogSettingsUiState.hideUnreleasedContent, homeMode) { screenActive ->
         if (!screenActive) return@ScreenActivityEffect
-        SearchRepository.refreshDiscover(addonsUiState.addons)
+        SearchRepository.refreshDiscover(addonsUiState.addons, browseType = homeMode?.browseType)
     }
 
-    ScreenActivityEffect(query, addonRefreshKey, homeCatalogSettingsUiState.hideUnreleasedContent) { screenActive ->
+    ScreenActivityEffect(query, addonRefreshKey, homeCatalogSettingsUiState.hideUnreleasedContent, homeMode) { screenActive ->
         if (!screenActive) return@ScreenActivityEffect
         val normalizedQuery = query.trim()
         if (normalizedQuery.isBlank()) {
@@ -180,9 +186,27 @@ fun SearchScreen(
             delay(350)
             lastRequestedQuery = normalizedQuery
             SearchRepository.search(
+                browseType = homeMode?.browseType,
                 query = normalizedQuery,
                 addons = addonsUiState.addons,
             )
+        }
+    }
+
+    var discoverYear by rememberSaveable(discoverUiState.selectedCatalogKey, discoverUiState.selectedGenre) {
+        mutableStateOf<Int?>(null)
+    }
+    var discoverSort by rememberSaveable { mutableStateOf(DiscoverSort.CatalogOrder) }
+    var lastSurpriseId by rememberSaveable { mutableStateOf<String?>(null) }
+    val discoverYears = remember(discoverUiState.items) {
+        discoverUiState.items.mapNotNull(MetaPreview::discoverYear).distinct().sortedDescending()
+    }
+    val visibleDiscoverItems = remember(discoverUiState.items, discoverYear, discoverSort) {
+        val matching = discoverUiState.items.filter { discoverYear == null || it.discoverYear() == discoverYear }
+        when (discoverSort) {
+            DiscoverSort.CatalogOrder -> matching
+            DiscoverSort.TopRated -> matching.sortedByDescending { it.imdbRating?.toDoubleOrNull() ?: -1.0 }
+            DiscoverSort.Newest -> matching.sortedByDescending { it.discoverYear() ?: 0 }
         }
     }
 
@@ -226,11 +250,13 @@ fun SearchScreen(
                 val normalizedQuery = query.trim()
                 if (normalizedQuery.isBlank()) {
                     SearchRepository.refreshDiscover(
+                        browseType = homeMode?.browseType,
                         addons = addonsUiState.addons,
                         forceRefresh = true,
                     )
                 } else {
                     SearchRepository.search(
+                        browseType = homeMode?.browseType,
                         query = normalizedQuery,
                         addons = addonsUiState.addons,
                         forceRefresh = true,
@@ -346,19 +372,33 @@ fun SearchScreen(
                 }
             }
                 discoverContent(
-                    state = discoverUiState,
+                    state = discoverUiState.copy(items = visibleDiscoverItems),
+                    years = discoverYears,
+                    selectedYear = discoverYear,
+                    sort = discoverSort,
+                    onYearSelected = { discoverYear = it },
+                    onSortSelected = { discoverSort = it },
+                    onSurprise = {
+                        val item = visibleDiscoverItems.filterNot { it.id == lastSurpriseId }
+                            .randomOrNull() ?: visibleDiscoverItems.firstOrNull()
+                        item?.let {
+                            lastSurpriseId = it.id
+                            onPosterClick?.invoke(it)
+                        }
+                    },
                     isSourceLoading = addonManifestsLoading,
                     columns = discoverColumns,
                     networkCondition = networkStatusUiState.condition,
-                    onTypeSelected = SearchRepository::selectDiscoverType,
                     onCatalogSelected = SearchRepository::selectDiscoverCatalog,
                     onGenreSelected = SearchRepository::selectDiscoverGenre,
+                    sectionPadding = if (isDesktop) homeSectionPadding else 16.dp,
                     onRetry = {
                         NetworkStatusRepository.requestRefresh(force = true)
                         if (addonsUiState.addons.firstEnabledManifestError() != null) {
                             AddonRepository.refreshAll()
                         } else {
                             SearchRepository.refreshDiscover(
+                                browseType = homeMode?.browseType,
                                 addons = addonsUiState.addons,
                                 forceRefresh = true,
                             )
@@ -381,7 +421,7 @@ fun SearchScreen(
                         }
                     }
 
-                    (uiState.isLoading || addonManifestsLoading) && uiState.sections.isEmpty() -> {
+                    (uiState.isLoading || addonManifestsLoading) && visibleSearchSections.isEmpty() -> {
                         items(2) {
                             HomeSkeletonRow(
                                 horizontalPadding = homeSectionPadding,
@@ -389,7 +429,7 @@ fun SearchScreen(
                         }
                     }
 
-                    uiState.sections.isEmpty() -> {
+                    visibleSearchSections.isEmpty() -> {
                         item {
                             SearchEmptyStateCard(
                                 reason = uiState.emptyStateReason,
@@ -402,6 +442,7 @@ fun SearchScreen(
                                             AddonRepository.refreshAll()
                                         } else {
                                             SearchRepository.search(
+                                                browseType = homeMode?.browseType,
                                                 query = normalizedQuery,
                                                 addons = addonsUiState.addons,
                                                 forceRefresh = true,
@@ -416,7 +457,7 @@ fun SearchScreen(
 
                     else -> {
                         items(
-                            items = uiState.sections.withDuplicateSafeLazyKeys { section -> section.key },
+                            items = visibleSearchSections.withDuplicateSafeLazyKeys { section -> section.key },
                             key = { section -> section.lazyKey },
                         ) { keyedSection ->
                             val section = keyedSection.value

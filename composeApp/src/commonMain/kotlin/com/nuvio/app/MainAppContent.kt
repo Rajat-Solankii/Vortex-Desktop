@@ -169,7 +169,12 @@ import com.nuvio.app.features.streams.StreamLaunch
 import com.nuvio.app.features.streams.PlaybackAvailability
 import com.nuvio.app.features.streams.rememberPlaybackAvailability
 import com.nuvio.app.features.streams.StreamLaunchStore
+import com.nuvio.app.features.streams.StreamLinkCacheRepository
 import com.nuvio.app.features.streams.StreamsRepository
+import com.nuvio.app.features.vortex.AnilumosAnimeBackend
+import com.nuvio.app.features.vortex.VortexBuiltinAddon
+import com.nuvio.app.features.vortex.VortexMediaExtractor
+import com.nuvio.app.features.vortex.VortexServers
 import com.nuvio.app.features.tracking.TrackingLibraryTab
 import com.nuvio.app.features.tracking.TrackingMembershipApplyResult
 import com.nuvio.app.features.tracking.TrackingProviderId
@@ -340,9 +345,8 @@ internal fun MainAppContent(
     val streamAutoPlayEnabled by PlayerSettingsRepository.uiState.collectMappedAsState(
         StreamAutoPlayPolicy::isEffectivelyEnabled,
     )
-    var visiblePlayerEntries by remember { mutableIntStateOf(0) }
     var streamLandscapeLoadingVisible by remember(currentRoute) { mutableStateOf(false) }
-    if (currentRoute is PlayerRoute || visiblePlayerEntries > 0 || streamLandscapeLoadingVisible) {
+    if (streamLandscapeLoadingVisible) {
         LockPlayerToLandscape()
         HidePlayerSystemBars()
     }
@@ -763,6 +767,55 @@ internal fun MainAppContent(
         }
     }
 
+    val prewarmedContinueWatchingKeys = remember(activeProfileIndex) { mutableSetOf<String>() }
+    LaunchedEffect(initialHomeReady, profileSwitchLoading, currentRoute is TabsRoute, activeProfileIndex) {
+        if (!ownsAppRuntime || !initialHomeReady || profileSwitchLoading || currentRoute !is TabsRoute) {
+            return@LaunchedEffect
+        }
+        WatchProgressRepository.uiState.collectLatest { progressState ->
+            val topEntries = progressState.continueWatchingEntries.take(2)
+            for (entry in topEntries) {
+                val warmKey = "${entry.parentMetaId}|${entry.videoId}|${entry.seasonNumber}|${entry.episodeNumber}"
+                if (!prewarmedContinueWatchingKeys.add(warmKey)) continue
+                val anilistTarget = AnilumosAnimeBackend.parseAnilistTarget(
+                    videoId = entry.videoId,
+                    parentMetaId = entry.parentMetaId,
+                    episode = entry.episodeNumber,
+                )
+                if (anilistTarget != null) {
+                    launch {
+                        runCatching {
+                            AnilumosAnimeBackend.prewarm(anilistTarget.anilistId, anilistTarget.episode)
+                        }
+                    }
+                } else {
+                    val isSeries = entry.parentMetaType.equals("series", ignoreCase = true) ||
+                        entry.parentMetaType.equals("tv", ignoreCase = true)
+                    launch {
+                        runCatching {
+                            val target = VortexServers.resolveTarget(
+                                videoId = entry.videoId,
+                                parentMetaId = entry.parentMetaId,
+                                type = entry.parentMetaType,
+                                season = entry.seasonNumber,
+                                episode = entry.episodeNumber,
+                            ) ?: return@runCatching
+                            val adjusted = if (isSeries) {
+                                target.copy(
+                                    season = entry.seasonNumber ?: target.season,
+                                    episode = entry.episodeNumber ?: target.episode,
+                                )
+                            } else {
+                                target
+                            }
+                            VortexMediaExtractor.prewarmHttpForTarget(adjusted, VortexServers.preferredServer)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
         LaunchedEffect(navController) {
             if (!ownsAppRuntime) return@LaunchedEffect
             AppDeepLinkRepository.pendingDeepLink.collectLatest { deepLink ->
@@ -1056,36 +1109,231 @@ internal fun MainAppContent(
                 }
             }
 
-            if (!PlaybackAvailability.current().canStream(type, videoId)) {
-                NuvioToastController.show(playbackUnavailableMessage)
-                return
+            fun openStreamList() {
+                if (!PlaybackAvailability.current().canStream(type, videoId) &&
+                    VortexBuiltinAddon.instantStreamsFor(type, videoId, parentMetaId, seasonNumber, episodeNumber).isEmpty()
+                ) {
+                    NuvioToastController.show(playbackUnavailableMessage)
+                    return
+                }
+                val streamLaunchId = StreamLaunchStore.put(
+                    StreamLaunch(
+                        profileId = activePlaybackProfileId,
+                        type = type,
+                        videoId = videoId,
+                        parentMetaId = parentMetaId,
+                        parentMetaType = parentMetaType,
+                        title = title,
+                        logo = logo,
+                        poster = poster,
+                        background = background,
+                        seasonNumber = seasonNumber,
+                        episodeNumber = episodeNumber,
+                        episodeTitle = episodeTitle,
+                        episodeThumbnail = episodeThumbnail,
+                        pauseDescription = pauseDescription,
+                        resumePositionMs = if (startFromBeginning) 0L else resumePositionMs,
+                        resumeProgressFraction = targetResumeProgressFraction,
+                        manualSelection = manualSelection,
+                        startFromBeginning = startFromBeginning,
+                    ),
+                )
+                navController.navigate(
+                    StreamRoute(launchId = streamLaunchId, title = title),
+                )
             }
 
-            val streamLaunchId = StreamLaunchStore.put(
-                StreamLaunch(
-                    profileId = activePlaybackProfileId,
-                    type = type,
-                    videoId = videoId,
-                    parentMetaId = parentMetaId,
-                    parentMetaType = parentMetaType,
-                    title = title,
-                    logo = logo,
-                    poster = poster,
-                    background = background,
-                    seasonNumber = seasonNumber,
-                    episodeNumber = episodeNumber,
-                    episodeTitle = episodeTitle,
-                    episodeThumbnail = episodeThumbnail,
-                    pauseDescription = pauseDescription,
-                    resumePositionMs = if (startFromBeginning) 0L else resumePositionMs,
-                    resumeProgressFraction = targetResumeProgressFraction,
-                    manualSelection = manualSelection,
-                    startFromBeginning = startFromBeginning,
-                ),
-            )
-            navController.navigate(
-                StreamRoute(launchId = streamLaunchId, title = title),
-            )
+            if (!manualSelection) {
+                if (!(externalPlayerSupported && playerSettingsUiState.externalPlayerEnabled)) {
+                    val reuseCacheAgeMs = if (playerSettingsUiState.streamReuseLastLinkEnabled) {
+                        playerSettingsUiState.streamReuseLastLinkCacheHours.coerceAtLeast(1) * 60L * 60L * 1000L
+                    } else {
+                        5L * 60L * 1000L
+                    }
+                    val reuseKey = StreamLinkCacheRepository.contentKey(
+                        type = type,
+                        videoId = videoId,
+                        parentMetaId = parentMetaId,
+                        season = seasonNumber,
+                        episode = episodeNumber,
+                    )
+                    val cachedLink = StreamLinkCacheRepository.getValid(reuseKey, reuseCacheAgeMs)
+                        ?.takeIf { cached ->
+                            cached.url.isNotBlank() && !VortexMediaExtractor.isResolvableUrl(cached.url) &&
+                                (!isDesktop || cached.addonId == VortexBuiltinAddon.ADDON_ID &&
+                                    !videoId.startsWith("anilist:") && !parentMetaId.startsWith("anilist:") &&
+                                    VortexServers.priorityOrder.any {
+                                        cached.bingeGroup == "vortex-${it.name.lowercase()}"
+                                    })
+                        }
+                    if (cachedLink != null) {
+                        val launchId = PlayerLaunchStore.put(
+                            PlayerLaunch(
+                                profileId = activePlaybackProfileId,
+                                title = title,
+                                sourceUrl = cachedLink.url,
+                                sourceHeaders = cachedLink.requestHeaders,
+                                sourceResponseHeaders = cachedLink.responseHeaders,
+                                streamType = cachedLink.streamType,
+                                logo = logo,
+                                poster = poster,
+                                background = background,
+                                seasonNumber = seasonNumber,
+                                episodeNumber = episodeNumber,
+                                episodeTitle = episodeTitle,
+                                episodeThumbnail = episodeThumbnail,
+                                streamTitle = cachedLink.streamName,
+                                streamSubtitle = cachedLink.streamDescription,
+                                bingeGroup = cachedLink.bingeGroup,
+                                pauseDescription = pauseDescription,
+                                providerName = cachedLink.addonName,
+                                providerAddonId = cachedLink.addonId,
+                                contentType = type,
+                                videoId = videoId,
+                                parentMetaId = parentMetaId,
+                                parentMetaType = parentMetaType,
+                                initialPositionMs = targetResumePositionMs,
+                                initialProgressFraction = targetResumeProgressFraction,
+                                contentLanguage = cachedLink.contentLanguage,
+                                sourceFromLinkCache = true,
+                                sourceAutoSelected = true,
+                            ),
+                        )
+                        navController.navigate(PlayerRoute(launchId = launchId, title = title))
+                        return
+                    }
+
+                    val anilistTarget = AnilumosAnimeBackend.parseAnilistTarget(
+                        videoId = videoId,
+                        parentMetaId = parentMetaId,
+                        episode = episodeNumber,
+                    )
+                    if (anilistTarget != null) {
+                        val cachedAnilumos = if (isDesktop) null else AnilumosAnimeBackend.cachedBestStream(
+                            anilistId = anilistTarget.anilistId,
+                            episode = anilistTarget.episode,
+                        )
+                        val directStream = cachedAnilumos?.let { VortexMediaExtractor.toDirectStreamItem(it) }
+                        val initialSourceUrl = cachedAnilumos?.url
+                            ?: AnilumosAnimeBackend.autoStreamUrl(anilistTarget.anilistId, anilistTarget.episode)
+                        val launchId = PlayerLaunchStore.put(
+                            PlayerLaunch(
+                                profileId = activePlaybackProfileId,
+                                title = title,
+                                sourceUrl = initialSourceUrl,
+                                sourceHeaders = cachedAnilumos?.headers.orEmpty(),
+                                externalSubtitles = cachedAnilumos?.subtitles.orEmpty(),
+                                streamType = cachedAnilumos?.streamType,
+                                logo = logo,
+                                poster = poster,
+                                background = background,
+                                seasonNumber = seasonNumber ?: 1,
+                                episodeNumber = anilistTarget.episode,
+                                episodeTitle = episodeTitle,
+                                episodeThumbnail = episodeThumbnail,
+                                streamTitle = directStream?.streamLabel ?: directStream?.name ?: title,
+                                streamSubtitle = directStream?.streamSubtitle,
+                                bingeGroup = directStream?.behaviorHints?.bingeGroup,
+                                pauseDescription = pauseDescription,
+                                providerName = directStream?.addonName ?: "Anilumos",
+                                providerAddonId = VortexBuiltinAddon.ADDON_ID,
+                                contentType = type,
+                                videoId = videoId,
+                                parentMetaId = parentMetaId,
+                                parentMetaType = parentMetaType,
+                                initialPositionMs = targetResumePositionMs,
+                                initialProgressFraction = targetResumeProgressFraction,
+                                stream = directStream,
+                                sourceAutoSelected = true,
+                            ),
+                        )
+                        navController.navigate(PlayerRoute(launchId = launchId, title = title))
+                        return
+                    }
+
+                    val isSeriesType = type.equals("series", true) || type.equals("tv", true)
+                    val directTmdbTarget = VortexServers.targetFromVideoId(videoId, type)
+                        ?: VortexServers.targetFromVideoId(parentMetaId, type)?.let { base ->
+                            if (isSeriesType && seasonNumber != null && episodeNumber != null) {
+                                base.copy(season = seasonNumber, episode = episodeNumber)
+                            } else {
+                                base
+                            }
+                        }
+                    if (directTmdbTarget != null) {
+                        val cachedExtracted = VortexMediaExtractor.cachedBestForTarget(
+                            target = directTmdbTarget,
+                            preferredServer = VortexServers.preferredServer,
+                        )
+                        val directStream = cachedExtracted?.let { VortexMediaExtractor.toDirectStreamItem(it) }
+                        val initialSourceUrl = cachedExtracted?.url
+                            ?: if (isDesktop) VortexMediaExtractor.PENDING_EXTRACT_URL
+                            else VortexServers.preferredSource(directTmdbTarget).url
+                        val launchId = PlayerLaunchStore.put(
+                            PlayerLaunch(
+                                profileId = activePlaybackProfileId,
+                                title = title,
+                                sourceUrl = initialSourceUrl,
+                                sourceHeaders = cachedExtracted?.headers.orEmpty(),
+                                externalSubtitles = cachedExtracted?.subtitles.orEmpty(),
+                                streamType = cachedExtracted?.streamType,
+                                logo = logo,
+                                poster = poster,
+                                background = background,
+                                seasonNumber = seasonNumber,
+                                episodeNumber = episodeNumber,
+                                episodeTitle = episodeTitle,
+                                episodeThumbnail = episodeThumbnail,
+                                streamTitle = directStream?.streamLabel ?: directStream?.name ?: title,
+                                streamSubtitle = directStream?.streamSubtitle,
+                                bingeGroup = directStream?.behaviorHints?.bingeGroup,
+                                pauseDescription = pauseDescription,
+                                providerName = VortexBuiltinAddon.NAME,
+                                providerAddonId = VortexBuiltinAddon.ADDON_ID,
+                                contentType = type,
+                                videoId = videoId,
+                                parentMetaId = parentMetaId,
+                                parentMetaType = parentMetaType,
+                                initialPositionMs = targetResumePositionMs,
+                                initialProgressFraction = targetResumeProgressFraction,
+                                stream = directStream,
+                                sourceAutoSelected = true,
+                            ),
+                        )
+                        navController.navigate(PlayerRoute(launchId = launchId, title = title))
+                        return
+                    }
+
+                    val launchId = PlayerLaunchStore.put(
+                        PlayerLaunch(
+                            profileId = activePlaybackProfileId,
+                            title = title,
+                            sourceUrl = VortexMediaExtractor.PENDING_EXTRACT_URL,
+                            logo = logo,
+                            poster = poster,
+                            background = background,
+                            seasonNumber = seasonNumber,
+                            episodeNumber = episodeNumber,
+                            episodeTitle = episodeTitle,
+                            episodeThumbnail = episodeThumbnail,
+                            streamTitle = VortexServers.preferredServer.displayName,
+                            pauseDescription = pauseDescription,
+                            providerName = VortexBuiltinAddon.NAME,
+                            providerAddonId = VortexBuiltinAddon.ADDON_ID,
+                            contentType = type,
+                            videoId = videoId,
+                            parentMetaId = parentMetaId,
+                            parentMetaType = parentMetaType,
+                            initialPositionMs = targetResumePositionMs,
+                            initialProgressFraction = targetResumeProgressFraction,
+                            sourceAutoSelected = true,
+                        ),
+                    )
+                    navController.navigate(PlayerRoute(launchId = launchId, title = title))
+                    return
+                }
+            }
+            openStreamList()
         }
 
         fun openPartyMedia(media: PartyMedia) {
@@ -1744,12 +1992,7 @@ internal fun MainAppContent(
                         emptyMap()
                     },
                 ) { route ->
-                    if (!isIos) {
-                        DisposableEffect(route) {
-                            visiblePlayerEntries += 1
-                            onDispose { visiblePlayerEntries -= 1 }
-                        }
-                    }
+                    val openMetaFromPlayer = rememberOpenMeta(navController)
                     PlayerDestination(
                         route = route,
                         navController = navController,
@@ -1769,6 +2012,7 @@ internal fun MainAppContent(
                             }
                         },
                         onOpenPartyMedia = ::openPartyMedia,
+                        onOpenMeta = openMetaFromPlayer,
                     )
                 }
                 entry<CatalogRoute> { route ->

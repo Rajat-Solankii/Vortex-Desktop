@@ -4,13 +4,22 @@ import com.nuvio.app.core.i18n.localizedMediaTypeLabel
 import com.nuvio.app.features.addons.AddonCatalog
 import com.nuvio.app.features.addons.AddonManifest
 import com.nuvio.app.features.addons.ManagedAddon
+import com.nuvio.app.features.addons.VORTEX_CINEMETA
 import com.nuvio.app.features.addons.enabledAddons
 import com.nuvio.app.features.catalog.supportsPagination
 import com.nuvio.app.features.servers.ServerCatalog
+import com.nuvio.app.features.taste.TasteProfile
+import com.nuvio.app.features.taste.TasteRepository
+import com.nuvio.app.features.taste.TmdbGenres
 import kotlinx.coroutines.runBlocking
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.home_catalog_default_title
+import nuvio.composeapp.generated.resources.vortex_home_for_you_title
 import org.jetbrains.compose.resources.getString
+
+const val FOR_YOU_CATALOG_KEY = "vortex:all:for_you"
+const val FOR_YOU_CATALOG_ID = "vortex.for_you"
+const val GENRE_ROW_KEY_PREFIX = "vortex:genre:"
 
 data class HomeCatalogDefinition(
     val key: String,
@@ -23,6 +32,8 @@ data class HomeCatalogDefinition(
     val supportsPagination: Boolean,
     val descriptorSignature: String,
     val serverConnectionId: String? = null,
+    val genre: String? = null,
+    val isTasteForYou: Boolean = false,
 ) {
     val cacheKey: String
         get() = "$key|$descriptorSignature"
@@ -69,6 +80,93 @@ fun buildHomeCatalogDefinitions(addons: List<ManagedAddon>): List<HomeCatalogDef
                 )
             }
     }.distinctBy(HomeCatalogDefinition::key) + ServerCatalog.homeDefinitions()
+
+fun buildTasteHomeCatalogDefinitions(
+    addons: List<ManagedAddon>,
+    taste: TasteProfile = TasteRepository.snapshot(),
+): List<HomeCatalogDefinition> {
+    if (taste.picks.isEmpty()) return emptyList()
+    val enabled = addons.enabledAddons()
+    if (enabled.none { it.manifest != null }) return emptyList()
+    val forYouTitle = runBlocking { getString(Res.string.vortex_home_for_you_title) }
+    val primaryManifestUrl = enabled.firstOrNull { it.manifestUrl == VORTEX_CINEMETA }?.manifestUrl
+        ?: enabled.firstOrNull { it.manifest != null }?.manifestUrl
+        ?: VORTEX_CINEMETA
+    return listOf(
+        HomeCatalogDefinition(
+            key = FOR_YOU_CATALOG_KEY,
+            defaultTitle = forYouTitle,
+            catalogName = forYouTitle,
+            addonName = "Vortex",
+            manifestUrl = primaryManifestUrl,
+            type = "movie",
+            catalogId = FOR_YOU_CATALOG_ID,
+            supportsPagination = false,
+            descriptorSignature = "for_you:${taste.picksSignature}",
+            isTasteForYou = true,
+        ),
+    )
+}
+
+fun buildGenreRowHomeCatalogDefinitions(
+    addons: List<ManagedAddon>,
+    taste: TasteProfile = TasteRepository.snapshot(),
+): List<HomeCatalogDefinition> {
+    val enabled = addons.enabledAddons().filter { it.manifest != null }
+    if (enabled.isEmpty()) return emptyList()
+
+    fun findGenreCatalog(type: String): Pair<ManagedAddon, AddonCatalog>? {
+        val cinemeta = enabled.firstOrNull { it.manifestUrl == VORTEX_CINEMETA }
+        val cinemetaCatalog = cinemeta?.manifest?.catalogs?.firstOrNull { catalog ->
+            catalog.type == type && catalog.extra.none { it.isRequired } &&
+                (catalog.id == "top" || catalog.extra.any { it.name == "genre" })
+        }
+        if (cinemeta != null && cinemetaCatalog != null) {
+            return cinemeta to cinemetaCatalog
+        }
+        for (addon in enabled) {
+            val catalog = addon.manifest?.catalogs?.firstOrNull { catalog ->
+                catalog.type == type &&
+                    catalog.extra.none { it.isRequired } &&
+                    catalog.extra.any { it.name == "genre" }
+            }
+            if (catalog != null) return addon to catalog
+        }
+        return null
+    }
+
+    fun buildRows(type: String, genres: List<String>): List<HomeCatalogDefinition> {
+        val (addon, catalog) = findGenreCatalog(type) ?: return emptyList()
+        return genres
+            .map(String::trim)
+            .filter(String::isNotBlank)
+            .distinct()
+            .map { displayGenre ->
+                val mappedGenre = TmdbGenres.toCinemetaGenre(displayGenre)
+                val title = runBlocking {
+                    getString(
+                        Res.string.home_catalog_default_title,
+                        displayGenre,
+                        localizedMediaTypeLabel(type),
+                    )
+                }
+                HomeCatalogDefinition(
+                    key = "$GENRE_ROW_KEY_PREFIX$type:$displayGenre",
+                    defaultTitle = title,
+                    catalogName = displayGenre,
+                    addonName = addon.displayTitle,
+                    manifestUrl = addon.manifestUrl,
+                    type = type,
+                    catalogId = catalog.id,
+                    supportsPagination = catalog.supportsPagination(),
+                    descriptorSignature = "genre:$type:$mappedGenre:${addon.manifest?.id.orEmpty()}",
+                    genre = mappedGenre,
+                )
+            }
+    }
+
+    return buildRows("movie", taste.movieGenreRows) + buildRows("series", taste.seriesGenreRows)
+}
 
 private fun buildHomeCatalogDescriptorSignature(
     addon: ManagedAddon,

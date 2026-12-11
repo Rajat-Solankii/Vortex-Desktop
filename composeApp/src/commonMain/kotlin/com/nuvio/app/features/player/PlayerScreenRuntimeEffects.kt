@@ -29,6 +29,7 @@ import com.nuvio.app.features.player.skip.AutoSkipSegmentType
 import com.nuvio.app.features.player.skip.NextEpisodeInfo
 import com.nuvio.app.features.player.skip.PlayerNextEpisodeRules
 import com.nuvio.app.features.player.skip.SkipIntroRepository
+import com.nuvio.app.features.player.skip.SkipInterval
 import com.nuvio.app.features.player.skip.SkipIntervalLookup
 import com.nuvio.app.features.player.skip.autoSkipKey
 import com.nuvio.app.features.player.skip.autoSkipKeysCompletedBy
@@ -47,6 +48,10 @@ import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.hasLikelyExpiringPlaybackCredentials
 import com.nuvio.app.features.tracking.TrackingScrobbleAction
 import com.nuvio.app.features.usenet.UsenetPlayback
+import com.nuvio.app.features.vortex.AnilumosAnimeBackend
+import com.nuvio.app.features.vortex.VortexBuiltinAddon
+import com.nuvio.app.features.vortex.VortexMediaExtractor
+import com.nuvio.app.features.vortex.VortexServers
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.isDesktop
 import com.nuvio.app.features.watchprogress.buildPlaybackVideoId
@@ -114,6 +119,28 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
         }
     }
 
+    val sourcesLookupVideoId = activeVideoId ?: parentMetaId.takeIf { parentMetaId.isNotBlank() }
+    val penguPlayState by com.nuvio.app.features.addons.PenguPlaySource.state.collectAsStateWithLifecycle()
+    val addonUiState by com.nuvio.app.features.addons.AddonRepository.uiState.collectAsStateWithLifecycle()
+    val addonReadySignature = addonUiState.addons.count { it.enabled && it.manifest != null }
+    LaunchedEffect(
+        sourcesLookupVideoId,
+        activeSeasonNumber,
+        activeEpisodeNumber,
+        penguPlayState.enabled,
+        penguPlayState.manifestUrl,
+        addonReadySignature,
+    ) {
+        val vid = sourcesLookupVideoId ?: return@LaunchedEffect
+        PlayerStreamsRepository.loadSources(
+            type = contentType ?: parentMetaType,
+            parentMetaId = parentMetaId,
+            videoId = vid,
+            season = activeSeasonNumber,
+            episode = activeEpisodeNumber,
+        )
+    }
+
     LaunchedEffect(currentStreamBingeGroup, currentStreamFilename, currentStreamInfoHash, parentMetaId) {
         val bg = currentStreamBingeGroup
         if (bg != null && parentMetaId.isNotBlank()) {
@@ -121,7 +148,7 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
         }
     }
 
-    LaunchedEffect(activePlaybackKey, activeSourceUrl, activeSourceAudioUrl, activeSourceHeaders, activeSourceResponseHeaders) {
+    LaunchedEffect(activePlaybackKey, activeSourceUrl, activeSourceAudioUrl, activeSourceHeaders, activeSourceResponseHeaders, retryNonce) {
         errorMessage = null
         playerController = null
         playerControllerSourceUrl = null
@@ -166,14 +193,152 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
         resetAddonSubtitlesIfSourceChanged()
         WatchProgressRepository.ensureLoaded()
 
+        if (activeSourceUrl.isBlank() && webFallbackEmbedUrl != null) {
+            isExtractingStream = false
+            extractionServerLabel = null
+            return@LaunchedEffect
+        }
+
+        val resolvableUrl = activeSourceUrl.takeIf { VortexMediaExtractor.isResolvableUrl(it) }
+        if (resolvableUrl != null) {
+            clearWebEmbedFallback()
+            isExtractingStream = true
+            activeVortexEmbedUrl = resolvableUrl
+            extractionServerLabel = when {
+                resolvableUrl == VortexMediaExtractor.PENDING_EXTRACT_URL ->
+                    VortexMediaExtractor.fastestOf(VortexServers.priorityOrder).displayName
+                AnilumosAnimeBackend.isAnilumosStreamUrl(resolvableUrl) ->
+                    AnilumosAnimeBackend.displayNameForStreamUrl(resolvableUrl) ?: "Vortex Anime"
+                else ->
+                    VortexServers.serverFor(resolvableUrl)?.displayName ?: "Vortex Server"
+            }
+            vortexExtractionJob?.cancel()
+            val startedUrl = activeSourceUrl
+            val startedVideoId = activeVideoId
+            val startedSeason = activeSeasonNumber
+            val startedEpisode = activeEpisodeNumber
+            val startedNonce = retryNonce
+            vortexExtractionJob = scope.launch {
+                if (startedVideoId != null &&
+                    PlayerStreamsRepository.sourceState.value.groups.isEmpty() &&
+                    !PlayerStreamsRepository.sourceState.value.isAnyLoading
+                ) {
+                    PlayerStreamsRepository.loadSources(
+                        type = contentType ?: parentMetaType,
+                        parentMetaId = parentMetaId,
+                        videoId = startedVideoId,
+                        season = startedSeason,
+                        episode = startedEpisode,
+                    )
+                }
+                val autoSelected = resolvableUrl == VortexMediaExtractor.PENDING_EXTRACT_URL ||
+                    startedUrl == autoSelectedSourceUrl ||
+                    AnilumosAnimeBackend.parseStreamUrl(resolvableUrl)?.provider == "auto"
+                val resolution = if (isDesktop && autoSelected) {
+                    resolveNativeSourceWithFallback(resolvableUrl, forceRefresh = startedNonce > 0)
+                } else resolveVortexOrAnilumosWithBackup(
+                    embedUrl = resolvableUrl,
+                    forceRefresh = startedNonce > 0,
+                    autoSwitchOnFailure = autoSelected ||
+                        (!isDesktop && VortexServers.serverFor(resolvableUrl) == VortexServers.preferredServer) ||
+                        AnilumosAnimeBackend.parseStreamUrl(resolvableUrl)?.provider == "auto",
+                )
+                if (activeSourceUrl != startedUrl || activeVideoId != startedVideoId || retryNonce != startedNonce) {
+                    return@launch
+                }
+                val media = resolution.resolvedMedia
+                if (media != null) {
+                    isExtractingStream = false
+                    extractionServerLabel = null
+                    clearWebEmbedFallback()
+                    val streamItem = VortexMediaExtractor.toDirectStreamItem(media)
+                    activeVortexEmbedUrl = media.embedUrl
+                    if (startedUrl == autoSelectedSourceUrl) {
+                        autoSelectedSourceUrl = media.url
+                    }
+                    if (playerSettingsUiState.streamReuseLastLinkEnabled && startedVideoId != null) {
+                        saveDirectStreamForReuse(streamItem, media.url, startedVideoId, startedSeason, startedEpisode)
+                    }
+                    externalSubtitles = (media.subtitles + externalSubtitles).distinctBy { it.url }
+                    activeSourceHeaders = sanitizePlaybackHeaders(media.headers)
+                    activeSourceResponseHeaders = emptyMap()
+                    activeStreamType = media.streamType
+                    activeSourceIdentityKey = streamItem.playerSourceIdentityKey() ?: activeSourceIdentityKey
+                    activeStreamTitle = streamItem.streamLabel
+                    activeStreamSubtitle = streamItem.streamSubtitle
+                    activeStreamFilename = streamPlaybackFilename(streamItem, media.url)
+                    activeProviderName = streamItem.addonName
+                    activeProviderAddonId = streamItem.addonId
+                    activeStream = streamItem
+                    currentStreamBingeGroup = streamItem.behaviorHints.bingeGroup
+                    activeSourceUrl = media.url
+                    return@launch
+                }
+                val anilumosUrl = resolution.anilumosFallbackUrl
+                if (!anilumosUrl.isNullOrBlank() && anilumosUrl != startedUrl) {
+                    activeVortexEmbedUrl = anilumosUrl
+                    activeSourceUrl = anilumosUrl
+                    return@launch
+                }
+                val addonStream = resolution.addonFallbackStream
+                val addonDirect = addonStream?.playableDirectUrl
+                if (addonStream != null && !addonDirect.isNullOrBlank()) {
+                    isExtractingStream = false
+                    extractionServerLabel = null
+                    playReplacementSource(addonStream, addonDirect, startedVideoId ?: parentMetaId)
+                    return@launch
+                }
+                val webUrl = resolution.webFallbackUrl
+                if (!webUrl.isNullOrBlank()) {
+                    val label = VortexServers.serverFor(webUrl)?.displayName ?: extractionServerLabel
+                    activateWebEmbedFallback(webUrl, label)
+                    return@launch
+                }
+                val failedLabel = extractionServerLabel ?: "server"
+                isExtractingStream = false
+                extractionServerLabel = null
+                errorMessage = if (isDesktop) {
+                    "No playable stream found for $failedLabel. Try another server."
+                } else {
+                    "Could not extract stream from $failedLabel. Try another server or open Web Player."
+                }
+                controlsVisible = !playerControlsLocked
+            }
+            return@LaunchedEffect
+        }
+
+        isExtractingStream = false
+        extractionServerLabel = null
+
         // A source that does not finish loading within the configured time counts as failed when
         // falling back to the next source. It has an effect only where that fallback applies.
         val startupTimeoutSeconds = playerSettingsUiState.streamAutoPlayFallbackStartupTimeoutSeconds
-        delay(startupTimeoutSeconds * 1_000L)
-        if (!initialLoadCompleted && errorMessage == null) {
-            tryFallbackToNextSourceAfterError(
-                getString(Res.string.player_error_source_startup_timeout, startupTimeoutSeconds),
-            )
+        val isRecoveringOrSeeking = hasStartedPlaybackForCurrentVideo() || midPlaybackRecoveryActive
+        val effectiveTimeoutSeconds = effectiveStartupTimeoutSeconds(
+            configuredSeconds = startupTimeoutSeconds,
+            isDesktop = isDesktop,
+            initialPositionMs = activeInitialPositionMs,
+            isRecoveringMidPlayback = isRecoveringOrSeeking,
+        )
+        delay(effectiveTimeoutSeconds * 1_000L)
+        if (hasPlaybackAdvancedDuringOpen(playbackSnapshot, activeInitialPositionMs)) {
+            initialLoadCompleted = true
+            markPlaybackStartedInCurrentSession()
+        }
+        if (!initialLoadCompleted &&
+            errorMessage == null &&
+            !isExtractingStream &&
+            webFallbackEmbedUrl == null &&
+            !VortexMediaExtractor.isResolvableUrl(activeSourceUrl)
+        ) {
+            val message = if (hasStartedPlaybackForCurrentVideo() || midPlaybackRecoveryActive) {
+                getString(Res.string.player_error_stream_interrupted_timeout, effectiveTimeoutSeconds)
+            } else {
+                getString(Res.string.player_error_source_startup_timeout, effectiveTimeoutSeconds)
+            }
+            if (!isDesktop || !tryFallbackToNextVortexServerAfterError(message)) {
+                tryFallbackToNextSourceAfterError(message)
+            }
         }
     }
 
@@ -483,7 +648,7 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
     }
 
     DisposableEffect(Unit) {
-        PlayerStreamsRepository.pauseSearchForPlayback()
+        PlayerStreamsRepository.pauseScrapersOnlyForPlayback()
         onDispose {
             args.launchId?.let { launchId ->
                 PlayerLaunchStore.update(launchId) { currentLaunch(it) }
@@ -493,6 +658,8 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
                 PlayerLaunchStore.markExited(launchId)
             }
             playerController?.clearNowPlayingInfo()
+            vortexExtractionJob?.cancel()
+            vortexExtractionJob = null
             P2pStreamingEngine.shutdown()
             cancelNextEpisodePreload()
             PlayerStreamsRepository.clearAll()
@@ -699,11 +866,17 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
             return@LaunchedEffect
         }
 
+        val anilistSkipTarget = AnilumosAnimeBackend.parseAnilistTarget(
+            videoId = activeVideoId,
+            parentMetaId = parentMetaId,
+            episode = activeEpisodeNumber,
+        )
         val lookup = resolveSkipIntervalLookup(
             videoId = activeVideoId,
             season = activeSeasonNumber,
             episode = activeEpisodeNumber,
-        ) ?: return@LaunchedEffect
+        )
+        if (lookup == null && anilistSkipTarget == null) return@LaunchedEffect
         if (isNetworkOffline()) return@LaunchedEffect
 
         launch {
@@ -733,6 +906,36 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
                         imdbSeason = activeSeasonNumber,
                         imdbEpisode = activeEpisodeNumber ?: lookup.episode,
                     )
+                    null -> {
+                        val target = anilistSkipTarget ?: return@withTimeoutOrNull null
+                        val ref = AnilumosAnimeBackend.introDbEpisodeRef(target.anilistId, target.episode)
+                        val fromIntroDb = if (ref != null) {
+                            SkipIntroRepository.getSkipIntervals(
+                                imdbId = ref.imdbId,
+                                season = ref.season,
+                                episode = ref.episode,
+                            )
+                        } else {
+                            emptyList()
+                        }
+                        if (fromIntroDb.isNotEmpty()) {
+                            fromIntroDb
+                        } else {
+                            val win = AnilumosAnimeBackend.cachedSkipWindow(target.anilistId, target.episode)
+                            val introStart = win?.introStart
+                            val introEnd = win?.introEnd
+                            val outroStart = win?.outroStart
+                            val outroEnd = win?.outroEnd
+                            buildList {
+                                if (introStart != null && introEnd != null && introEnd > introStart) {
+                                    add(SkipInterval(introStart, introEnd, "op", "anilumos"))
+                                }
+                                if (outroStart != null && outroEnd != null && outroEnd > outroStart) {
+                                    add(SkipInterval(outroStart, outroEnd, "ed", "anilumos"))
+                                }
+                            }
+                        }
+                    }
                 }
             }
             apiSkipIntervals = intervals ?: return@launch

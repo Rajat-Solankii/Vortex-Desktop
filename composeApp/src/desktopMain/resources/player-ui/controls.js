@@ -8,9 +8,14 @@ const volumeButton = document.getElementById("volumeButton");
 const volumeIcon = document.getElementById("volumeIcon");
 const volumeSlider = document.getElementById("volumeSlider");
 const bufferingStatus = document.getElementById("bufferingStatus");
+const bufferingMessage = document.getElementById("bufferingMessage");
 const playbackError = document.getElementById("playbackError");
 const playbackErrorTitle = document.getElementById("playbackErrorTitle");
 const playbackErrorMessage = document.getElementById("playbackErrorMessage");
+const playbackErrorNextServer = document.getElementById("playbackErrorNextServer");
+const playbackErrorNextServerLabel = document.getElementById("playbackErrorNextServerLabel");
+const playbackErrorRetry = document.getElementById("playbackErrorRetry");
+const playbackErrorRetryLabel = document.getElementById("playbackErrorRetryLabel");
 const playbackErrorAction = document.getElementById("playbackErrorAction");
 const playbackErrorActionLabel = document.getElementById("playbackErrorActionLabel");
 const pauseMetadataOverlay = document.getElementById("pauseMetadataOverlay");
@@ -21,6 +26,8 @@ const pauseEpisodeInfo = document.getElementById("pauseEpisodeInfo");
 const pauseEpisodeTitle = document.getElementById("pauseEpisodeTitle");
 const pauseDescription = document.getElementById("pauseDescription");
 const toggle = document.getElementById("toggle");
+const toggleSpinner = document.getElementById("toggleSpinner");
+const toggleSvg = document.getElementById("toggleSvg");
 const toggleIcon = document.getElementById("toggleIcon");
 const toggleLabel = document.getElementById("toggleLabel");
 const nextEpisodeButton = document.getElementById("nextEpisodeButton");
@@ -56,6 +63,7 @@ const openingTitle = document.getElementById("openingTitle");
 const openingSpinner = document.getElementById("openingSpinner");
 const openingLoadingIndicator = window.createLoadingIndicator(openingSpinner);
 const bufferingLoadingIndicator = window.createLoadingIndicator(bufferingStatus.querySelector("canvas"));
+const toggleLoadingIndicator = toggleSpinner ? window.createLoadingIndicator(toggleSpinner) : null;
 const openingStatus = document.getElementById("openingStatus");
 const openingMessage = document.getElementById("openingMessage");
 const openingProgressTrack = document.getElementById("openingProgressTrack");
@@ -232,6 +240,7 @@ let state = {
   holdToSpeedEnabled: true,
   holdToSpeedValue: 2.0,
   isFullscreen: false,
+  isInAppInlineMode: false,
   volumeLevel: null,
   subtitlesLabel: "Subs",
   audioLabel: "Audio",
@@ -247,11 +256,17 @@ let state = {
   showRemainingTimeLabel: "Show remaining time",
   showElapsedTimeLabel: "Show elapsed time",
   unlockLabel: "Unlock player controls",
+  tapToUnlockLabel: "Tap to unlock",
+  isLocked: false,
+  lockedOverlayVisible: false,
   submitIntroLabel: "Submit Intro",
   videoSettingsLabel: "Video settings",
   playbackErrorTitle: "Playback error",
   playbackErrorMessage: "",
   playbackErrorActionLabel: "Go back",
+  canTryNextServer: false,
+  playbackErrorNextServerLabel: "Next Server",
+  playbackErrorRetryLabel: "Retry",
   sourcesPanelTitle: "Sources",
   episodesPanelTitle: "Episodes",
   streamsPanelTitle: "Streams",
@@ -484,8 +499,10 @@ let isPipLocked = false;
 const pipLockButton = document.getElementById("pipLockButton");
 const pipLockOverlay = document.getElementById("pipLockOverlay");
 const pipLockBadge = document.getElementById("pipLockBadge");
+const pipLockUnlockLabel = document.getElementById("pipLockUnlockLabel");
 const pipLockLabel = () => String(state.lockLabel || "Lock player controls").trim();
 const pipUnlockLabel = () => String(state.unlockLabel || "Unlock player controls").trim();
+const isPlaybackControlsLocked = () => Boolean(state.isInPip ? isPipLocked : state.isLocked);
 const setTextContent = (element, text) => {
   const value = String(text ?? "");
   const only = element.firstChild;
@@ -502,16 +519,26 @@ const setAttr = (element, name, value) => {
 };
 
 const syncPipLockLabels = () => {
-  const lockLabel = isPipLocked ? pipUnlockLabel() : pipLockLabel();
+  const locked = isPlaybackControlsLocked();
+  const lockLabel = locked ? pipUnlockLabel() : pipLockLabel();
   if (pipLockButton) {
     setAttr(pipLockButton, "aria-label", lockLabel);
     setAttr(pipLockButton, "title", lockLabel);
+    pipLockButton.setAttribute("aria-pressed", String(locked));
+    const useEl = pipLockButton.querySelector("use");
+    if (useEl) useEl.setAttribute("href", locked ? "#icon-lock-open" : "#icon-lock");
   }
   if (pipLockBadge) {
     const unlockLabel = pipUnlockLabel();
     setAttr(pipLockBadge, "aria-label", unlockLabel);
     setAttr(pipLockBadge, "title", unlockLabel);
+    pipLockBadge.hidden = !locked;
   }
+  if (pipLockUnlockLabel) {
+    setTextContent(pipLockUnlockLabel, String(state.tapToUnlockLabel || "Tap to unlock"));
+  }
+  root.classList.toggle("controls-locked", Boolean(!state.isInPip && state.isLocked));
+  root.classList.toggle("locked-overlay-visible", Boolean(!state.isInPip && state.isLocked && state.lockedOverlayVisible));
 };
 const setPipLocked = locked => {
   isPipLocked = locked;
@@ -519,16 +546,8 @@ const setPipLocked = locked => {
     document.body.style.cursor = "";
   }
   root.classList.toggle("pip-locked", locked);
-  if (pipLockButton) {
-    pipLockButton.setAttribute("aria-pressed", String(locked));
-    const useEl = pipLockButton.querySelector("use");
-    if (useEl) useEl.setAttribute("href", locked ? "#icon-lock-open" : "#icon-lock");
-  }
   if (pipLockOverlay) {
     pipLockOverlay.setAttribute("aria-hidden", "true");
-  }
-  if (pipLockBadge) {
-    pipLockBadge.hidden = !locked;
   }
   syncPipLockLabels();
 };
@@ -548,6 +567,7 @@ const chromeInteractionSelector = [
   "[contenteditable='true']",
   ".header-actions",
   ".center-controls",
+  ".vortex-transport",
   ".progress",
   ".modal-layer",
   ".skip-prompt",
@@ -829,6 +849,9 @@ const applyTheme = () => {
     : [cssColorOrFallback(state.themeAccentColor, "#2f6fed")];
   openingLoadingIndicator.setColors(loadingColors);
   bufferingLoadingIndicator.setColors(loadingColors);
+  if (toggleLoadingIndicator) {
+    toggleLoadingIndicator.setColors([cssColorOrFallback(state.themeOnAccentColor, "#fff")]);
+  }
   if (gradientColors.length > 1) {
     style.setProperty("--theme-accent-gradient", `linear-gradient(to right, ${gradientColors.join(", ")})`);
     style.setProperty("--theme-accent-gradient-vertical", `linear-gradient(to bottom, ${gradientColors.join(", ")})`);
@@ -2054,7 +2077,7 @@ const renderSourceModal = (modalOpened = false) => {
   sourceList.classList.remove("virtualized");
   let items = normalizeItems(state.sourceItems);
   if (sourceFilterId) {
-    items = items.filter(item => String(item.filterId || "") === sourceFilterId);
+    items = items.filter(item => item.filterId === sourceFilterId || item.qualityFilterId === sourceFilterId);
   }
   if (items.length === 0) {
     sourceVirtualItems = [];
@@ -2593,6 +2616,9 @@ const renderPlaybackError = () => {
   const showError = Boolean(messageText);
   const titleText = String(state.playbackErrorTitle || "Playback error").trim();
   const actionText = String(state.playbackErrorActionLabel || "Go back").trim();
+  const nextServerText = String(state.playbackErrorNextServerLabel || "Next Server").trim();
+  const retryText = String(state.playbackErrorRetryLabel || "Retry").trim();
+  const hasNextServer = Boolean(state.canTryNextServer);
 
   root.classList.toggle("error-active", showError);
   playbackError.classList.toggle("visible", showError);
@@ -2600,8 +2626,17 @@ const renderPlaybackError = () => {
   playbackError.setAttribute("aria-label", titleText || "Playback error");
   playbackErrorTitle.textContent = titleText || "Playback error";
   playbackErrorMessage.textContent = messageText;
+  if (playbackErrorNextServer && playbackErrorNextServerLabel) {
+    playbackErrorNextServer.hidden = !hasNextServer;
+    playbackErrorNextServerLabel.textContent = nextServerText;
+  }
+  if (playbackErrorRetry && playbackErrorRetryLabel) {
+    playbackErrorRetryLabel.textContent = retryText;
+  }
   playbackErrorActionLabel.textContent = actionText || "Go back";
   playbackErrorAction.setAttribute("aria-label", actionText || "Go back");
+  playbackErrorAction.classList.toggle("primary", false);
+  playbackErrorAction.classList.toggle("secondary", true);
 
   return showError;
 };
@@ -2855,6 +2890,8 @@ const renderChrome = () => {
     ? (state.showElapsedTimeLabel || "Show elapsed time")
     : (state.showRemainingTimeLabel || "Show remaining time");
   root.classList.toggle("pip-mode", Boolean(state.isInPip));
+  const isInAppInline = Boolean(state.isInAppInlineMode && !state.isFullscreen && !state.isInPip);
+  root.classList.toggle("in-app-inline", isInAppInline);
   if (!state.isInPip && isPipLocked) setPipLocked(false);
   root.classList.toggle("chrome-hidden", Boolean(showError || !state.controlsVisible));
   root.classList.toggle("modal-open", Boolean(activeModal));
@@ -2891,10 +2928,28 @@ const renderChrome = () => {
     pipButton.hidden = !pipLabel;
   }
   syncPipLockLabels();
-  const showBuffering = Boolean(!showError && state.isLoading && !activeModal && !showOpening);
+  const showInlineSpinner = Boolean(
+    !showError &&
+    state.isLoading &&
+    !showOpening &&
+    state.controlsVisible &&
+    !isPlaybackControlsLocked() &&
+    !activeModal
+  );
+  if (toggleSpinner && toggleLoadingIndicator) {
+    toggleSpinner.hidden = !showInlineSpinner;
+    toggleLoadingIndicator.setActive(showInlineSpinner);
+  }
+  if (toggleSvg) {
+    toggleSvg.style.display = showInlineSpinner ? "none" : "";
+  }
+  const showBuffering = Boolean(!showError && state.isLoading && !activeModal && !showOpening && !showInlineSpinner);
   bufferingStatus.classList.toggle("visible", showBuffering);
   setAttr(bufferingStatus, "aria-hidden", showBuffering ? "false" : "true");
   bufferingLoadingIndicator.setActive(showBuffering);
+  if (bufferingMessage) {
+    setTextContent(bufferingMessage, String(state.openingMessage || "Buffering...").trim() || "Buffering...");
+  }
 
   setVisible(submitIntroButton, Boolean(state.showSubmitIntro));
   setVisible(videoSettingsButton, Boolean(state.showVideoSettings));
@@ -3888,7 +3943,7 @@ window.playerControls = nextState => {
 
 const isControlsSurfaceEvent = event => {
   if (activeModal) return true;
-  if (event.target.closest("button, input, textarea, select, a, .action-pill, .volume-control, .modal-layer, .skip-prompt, .next-episode-card")) {
+  if (event.target.closest("button, input, textarea, select, a, .action-pill, .volume-control, .vortex-transport, .modal-layer, .skip-prompt, .next-episode-card")) {
     return true;
   }
 
@@ -4144,7 +4199,7 @@ window.addEventListener("blur", () => {
 
 root.addEventListener("click", event => {
   if (event.button !== 0) return;
-  if (isPipLocked) return;
+  if (isPlaybackControlsLocked()) return;
   if (suppressNextRootClick) {
     clearSuppressNextRootClick();
     window.clearTimeout(tapTimer);
@@ -4187,22 +4242,40 @@ root.addEventListener("pointerdown", event => {
 });
 
 if (pipLockButton) {
-  pipLockButton.addEventListener("click", () => {
-    setPipLocked(!isPipLocked);
+  pipLockButton.addEventListener("click", event => {
+    event.stopPropagation();
+    if (state.isInPip) {
+      setPipLocked(!isPipLocked);
+    } else {
+      send("lockToggle", 0);
+    }
+  });
+}
+
+if (pipLockOverlay) {
+  pipLockOverlay.addEventListener("click", event => {
+    if (!state.isInPip && state.isLocked) {
+      event.stopPropagation();
+      send("revealLockedOverlay", 0);
+    }
   });
 }
 
 if (pipLockBadge) {
   pipLockBadge.addEventListener("click", event => {
     event.stopPropagation();
-    setPipLocked(false);
+    if (state.isInPip) {
+      setPipLocked(false);
+    } else {
+      send("lockToggle", 0);
+    }
   });
 }
 
 
 root.addEventListener("dblclick", event => {
   if (event.button !== 0) return;
-  if (isPipLocked) return;
+  if (isPlaybackControlsLocked()) return;
   if (playbackErrorText() || isControlsSurfaceEvent(event)) return;
   event.preventDefault();
   window.clearTimeout(tapTimer);

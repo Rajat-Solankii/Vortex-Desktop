@@ -294,7 +294,8 @@ private fun HeroBackgroundLayers(
     layerPages.forEach { page ->
         key(page) {
             val item = items[page % items.size]
-            val imageUrl = item.banner ?: item.poster
+            val animeCoverOnly = desktopFrame && item.id.startsWith("anilist:") && item.banner.isNullOrBlank()
+            val imageUrl = item.banner?.takeIf(String::isNotBlank) ?: item.poster
             val backgroundModifier = if (desktopFrame) {
                 Modifier
                     .fillMaxSize()
@@ -310,6 +311,7 @@ private fun HeroBackgroundLayers(
                 contentDescription = item.name,
                 desktopAnimation = NuvioDesktopAnimation.Always,
                 modifier = backgroundModifier
+                    .then(if (animeCoverOnly) Modifier.padding(end = 44.dp, top = 36.dp, bottom = 36.dp) else Modifier)
                     .graphicsLayer {
                         val pageOffset = heroPageOffset(pagerState, page)
                         val scrollOffsetPx = heroScrollOffsetPx(listState, heroHeightPx)
@@ -331,6 +333,7 @@ private fun HeroBackgroundLayers(
                         scaleY = baseScale * scrollScale
                     },
                 alignment = when {
+                    animeCoverOnly -> Alignment.CenterEnd
                     desktopFrame -> BiasAlignment(
                         horizontalBias = 0f,
                         verticalBias = DesktopBackdropVerticalBias,
@@ -338,7 +341,7 @@ private fun HeroBackgroundLayers(
                     layout.isTablet -> Alignment.TopCenter
                     else -> Alignment.Center
                 },
-                contentScale = ContentScale.Crop,
+                contentScale = if (animeCoverOnly) ContentScale.Inside else ContentScale.Crop,
                 desktopImageScaling = NuvioDesktopImageScaling.Disabled,
             )
         }

@@ -1,0 +1,13 @@
+<resources>
+    <string name="home_tab_movies">Movies</string>
+    <string name="home_tab_series">Series</string>
+    <string name="home_tab_anime">Anime</string>
+    <string name="home_show_more">Show more</string>
+    <string name="vortex_discover_surprise">Surprise me</string>
+    <string name="vortex_discover_catalog_order">Catalog order</string>
+    <string name="vortex_discover_top_rated">Top rated</string>
+    <string name="vortex_discover_newest">Newest</string>
+    <string name="vortex_discover_any_year">Any year</string>
+    <string name="vortex_discover_release_year">Release year</string>
+    <string name="vortex_discover_sort">Sort results</string>
+</resources>

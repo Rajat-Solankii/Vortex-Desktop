@@ -168,6 +168,9 @@ data class PlayerControlsState(
     val playbackErrorTitle: String = "Playback error",
     val playbackErrorMessage: String = "",
     val playbackErrorActionLabel: String = "Go back",
+    val canTryNextServer: Boolean = false,
+    val playbackErrorNextServerLabel: String = "Next Server",
+    val playbackErrorRetryLabel: String = "Retry",
     val sourcesPanelTitle: String = "Sources",
     val episodesPanelTitle: String = "Episodes",
     val streamsPanelTitle: String = "Streams",
@@ -344,6 +347,8 @@ data class PlayerControlsState(
     val subtitleSyncStatusTitle: String = "Auto sync status",
     val streamInfoLabel: String = "Stream info",
     val streamInfoSections: List<PlayerControlInfoSection> = emptyList(),
+    val isFullscreen: Boolean = false,
+    val isInAppInlineMode: Boolean = false,
 )
 
 data class PlayerControlFilterItem(
@@ -371,6 +376,7 @@ data class PlayerControlSourceBadgeItem(
 data class PlayerControlSourceItem(
     val index: Int = 0,
     val filterId: String = "",
+    val quality: Int? = null,
     val label: String = "",
     val subtitle: String = "",
     val addonName: String = "",

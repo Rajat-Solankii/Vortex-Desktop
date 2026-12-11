@@ -2,21 +2,24 @@ package com.nuvio.app.features.addons
 
 import com.nuvio.app.core.storage.DesktopStorage
 import com.nuvio.app.core.network.DesktopIPv4FirstDns
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.network_empty_response_body
 import nuvio.composeapp.generated.resources.network_request_failed_http
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import okhttp3.ResponseBody
 import org.jetbrains.compose.resources.getString
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.TimeUnit
 
@@ -105,18 +108,28 @@ actual suspend fun httpRequestRaw(
     followRedirects: Boolean,
     maxResponseBodyBytes: Int,
     bodyBytes: ByteArray?,
-): RawHttpResponse = withContext(Dispatchers.IO) {
-    val client = if (followRedirects) {
+    requestTimeoutMs: Long,
+): RawHttpResponse {
+    val client = if (followRedirects && requestTimeoutMs <= 0L) {
         desktopHttpClient
     } else {
-        desktopHttpClient.newBuilder()
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .build()
+        desktopHttpClient.newBuilder().apply {
+            if (!followRedirects) {
+                followRedirects(false)
+                followSslRedirects(false)
+            }
+            if (requestTimeoutMs > 0L) {
+                val boundedConnect = minOf(requestTimeoutMs, 6_000L)
+                connectTimeout(boundedConnect, TimeUnit.MILLISECONDS)
+                readTimeout(requestTimeoutMs, TimeUnit.MILLISECONDS)
+                writeTimeout(requestTimeoutMs, TimeUnit.MILLISECONDS)
+                callTimeout(requestTimeoutMs, TimeUnit.MILLISECONDS)
+            }
+        }.build()
     }
     val request = buildDesktopRequest(method, url, headers, body, bodyBytes)
 
-    client.newCall(request).execute().use { response ->
+    return client.newCall(request).readCancellable { response ->
         RawHttpResponse(
             status = response.code,
             statusText = response.message,
@@ -136,9 +149,9 @@ private suspend fun executeTextRequest(
     url: String,
     headers: Map<String, String> = emptyMap(),
     body: String = "",
-): String = withContext(Dispatchers.IO) {
+): String {
     val request = buildDesktopRequest(method, url, headers, body)
-    desktopHttpClient.newCall(request).execute().use { response ->
+    return desktopHttpClient.newCall(request).readCancellable { response ->
         val payload = readResponseBody(response.body)
         if (!response.isSuccessful) {
             error(runBlocking { getString(Res.string.network_request_failed_http, response.code) })
@@ -149,6 +162,25 @@ private suspend fun executeTextRequest(
         payload
     }
 }
+
+private suspend fun <T> Call.readCancellable(read: (Response) -> T): T =
+    suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { cancel() }
+        enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                continuation.resumeWith(Result.failure(e))
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val result = try {
+                    response.use { Result.success(read(it)) }
+                } catch (error: Exception) {
+                    Result.failure(error)
+                }
+                continuation.resumeWith(result)
+            }
+        })
+    }
 
 private fun buildDesktopRequest(
     method: String,

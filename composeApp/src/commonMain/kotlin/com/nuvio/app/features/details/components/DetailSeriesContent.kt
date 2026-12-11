@@ -231,7 +231,7 @@ fun DetailSeriesContent(
                             parentMetaId = meta.id,
                             metaType = meta.type,
                             watchedKeys = watchedKeys,
-                            fallbackImage = meta.background ?: meta.poster,
+                            fallbackImage = if (meta.id.startsWith("anilist:")) null else meta.background ?: meta.poster,
                             progressByVideoId = progressByVideoId,
                             episodeRatings = episodeRatings,
                             episodeRatingsVisibility = episodeRatingsVisibility,
@@ -257,7 +257,7 @@ fun DetailSeriesContent(
                                 )
                                 EpisodeListCard(
                                     video = episode,
-                                    fallbackImage = meta.background ?: meta.poster,
+                                    fallbackImage = if (meta.id.startsWith("anilist:")) null else meta.background ?: meta.poster,
                                     progressEntry = progressByVideoId[episodeVideoId],
                                     imdbRating = episode.seasonEpisodeKey()?.let { episodeRatings[it] } ?: episode.rating,
                                     isWatched = progressByVideoId[episodeVideoId]?.isEffectivelyCompleted == true ||
@@ -342,7 +342,7 @@ internal fun DetailSeriesListEpisode(
         )
         EpisodeListCard(
             video = episode,
-            fallbackImage = meta.background ?: meta.poster,
+            fallbackImage = if (meta.id.startsWith("anilist:")) null else meta.background ?: meta.poster,
             progressEntry = progressByVideoId[episodeVideoId],
             imdbRating = episode.seasonEpisodeKey()?.let { episodeRatings[it] } ?: episode.rating,
             isWatched = progressByVideoId[episodeVideoId]?.isEffectivelyCompleted == true ||
@@ -1020,6 +1020,29 @@ private fun rememberEpisodeHorizontalCardMetrics(maxWidthDp: Float): EpisodeHori
     val userCornerRadius = posterCardStyle.cornerRadiusDp.dp
     return remember(maxWidthDp, userCornerRadius) {
         when {
+            isDesktop -> EpisodeHorizontalCardMetrics(
+                rowHorizontalPadding = 0.dp,
+                rowVerticalPadding = 0.dp,
+                itemSpacing = 12.dp,
+                cardWidth = 256.dp,
+                cardHeight = 144.dp,
+                cornerRadius = userCornerRadius,
+                contentPadding = 10.dp,
+                contentBottomPadding = 12.dp,
+                titleTextSize = 15.sp,
+                titleLineHeight = 19.sp,
+                bodyTextSize = 11.sp,
+                bodyLineHeight = 15.sp,
+                overviewMaxLines = 1,
+                metaTextSize = 12.sp,
+                badgeTextSize = 11.sp,
+                badgeRadius = 8.dp,
+                badgeHorizontalPadding = 10.dp,
+                badgeVerticalPadding = 3.dp,
+                imdbLogoWidth = 28.dp,
+                imdbLogoHeight = 14.dp,
+            )
+
             maxWidthDp >= 1300f -> EpisodeHorizontalCardMetrics(
                 rowHorizontalPadding = 0.dp,
                 rowVerticalPadding = 0.dp,

@@ -49,6 +49,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -78,6 +79,7 @@ import com.nuvio.app.features.cloud.CloudLibraryContentType
 import com.nuvio.app.features.cloud.CloudLibraryFile
 import com.nuvio.app.features.cloud.CloudLibraryItem
 import com.nuvio.app.features.home.HomeCatalogSection
+import com.nuvio.app.features.home.HomeContentMode
 import com.nuvio.app.features.home.HomeScreen
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.library.LibraryItem
@@ -244,6 +246,7 @@ internal fun AppTabHost(
         val contentModifier = Modifier.fillMaxSize()
         when (tab) {
             AppScreenTab.Home -> {
+                var homeMode by rememberSaveable(state.profileId) { mutableStateOf<HomeContentMode?>(null) }
                 key(state.homeContentGeneration) {
                     HomeScreen(
                         modifier = contentModifier,
@@ -258,6 +261,8 @@ internal fun AppTabHost(
                         continueWatchingDisintegrationRequest = state.continueWatchingDisintegrationRequest,
                         onFolderClick = actions.onFolderClick,
                         onFirstCatalogRendered = actions.onInitialHomeContentRendered,
+                        vortexMode = homeMode,
+                        onVortexModeSelected = { homeMode = it },
                     )
                 }
             }
