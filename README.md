@@ -100,15 +100,6 @@ Platform-specific packaging:
 
 ---
 
-## Automated CI Builds &amp; Telegram Publishing
-
-[Desktop builds](.github/workflows/desktop.yml) runs on every push to `main` (or manual dispatch), compiles Windows, macOS (`arm64` + `x86_64`), and Linux (`.deb` + `.AppImage`) packages, and posts builds to Telegram via `.github/scripts/publish_telegram.py`.
-
-Optional repository secrets:
-- **Telegram upload:** `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, and optional `TELEGRAM_THREAD_ID`.
-- **Optional integrations:** `VORTEX_DESKTOP_LOCAL_PROPERTIES_BASE64` (or `NUVIO_DESKTOP_LOCAL_PROPERTIES_BASE64`), `TMDB_API_KEY`, `TRAKT_CLIENT_ID`, `TRAKT_CLIENT_SECRET`, `MDBLIST_CLIENT_ID`, `SENTRY_DESKTOP_DSN`.
-
----
 
 ## Credits
 
