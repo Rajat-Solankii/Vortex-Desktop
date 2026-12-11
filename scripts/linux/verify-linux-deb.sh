@@ -26,11 +26,10 @@ if [[ ! -f "$deb" ]]; then
     exit 1
 fi
 
-expected_maintainer="Nuvio Media <contact@nuvio.tv>"
 maintainer="$(dpkg-deb -f "$deb" Maintainer)"
-if [[ "$maintainer" != "$expected_maintainer" ]]; then
+if [[ "$maintainer" != *"<contact@nuvio.tv>"* && "$maintainer" != "contact@nuvio.tv" ]]; then
     echo "Unexpected Maintainer: '$maintainer'" >&2
-    echo "Expected: '$expected_maintainer'" >&2
+    echo "Expected maintainer email: 'contact@nuvio.tv'" >&2
     exit 1
 fi
 

@@ -1,0 +1,461 @@
+# Builds Vortex Desktop (Gradle / Compose Multiplatform) for Windows, macOS, and Linux
+# on every push to main (or manual dispatch), then sends built packages to Telegram.
+#
+# Telegram secrets (MTProto bot upload, supports files up to 2 GB):
+#   TELEGRAM_API_ID, TELEGRAM_API_HASH, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+# Optional runtime / signing secrets:
+#   VORTEX_DESKTOP_LOCAL_PROPERTIES_BASE64 (or NUVIO_DESKTOP_LOCAL_PROPERTIES_BASE64)
+#   TRAKT_CLIENT_ID, TRAKT_CLIENT_SECRET, MDBLIST_CLIENT_ID, SENTRY_DESKTOP_DSN
+
+name: Desktop builds
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      is_release:
+        description: Format Telegram post as a named release summary
+        required: false
+        type: boolean
+        default: false
+      target:
+        description: Platforms to build
+        required: false
+        type: choice
+        options:
+          - all
+          - windows
+          - macos
+          - linux
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  metadata:
+    name: Prepare build metadata
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version_name }}
+      version_code: ${{ steps.meta.outputs.version_code }}
+      changelog_text: ${{ steps.meta.outputs.changelog_text }}
+      is_release: ${{ steps.meta.outputs.is_release }}
+
+    steps:
+      - name: Check out repository history
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Extract version and changelog
+        id: meta
+        env:
+          PREV_SHA: ${{ github.event.before }}
+          CURR_SHA: ${{ github.sha }}
+        run: |
+          python3 .github/scripts/generate_changelog.py
+          commit_msg="$(git log -1 --pretty=%B)"
+          if [[ "${{ inputs.is_release }}" == "true" ]] || printf '%s' "$commit_msg" | grep -qi "^release:"; then
+            echo "is_release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  windows:
+    name: Windows x64
+    if: inputs.target == 'all' || inputs.target == 'windows' || inputs.target == ''
+    needs: metadata
+    runs-on: windows-2022
+    env:
+      LOCAL_PROPERTIES_BASE64: ${{ secrets.VORTEX_DESKTOP_LOCAL_PROPERTIES_BASE64 || secrets.NUVIO_DESKTOP_LOCAL_PROPERTIES_BASE64 }}
+      WEBVIEW2_VERSION: 1.0.4078.44
+      RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          lfs: false
+
+      - name: Fetch Windows libmpv runtime
+        shell: bash
+        run: |
+          git lfs pull --include="composeApp/src/desktopMain/native/windows/runtime/**" --exclude=""
+          runtime_path="composeApp/src/desktopMain/native/windows/runtime/libmpv-2.dll"
+          if [[ ! -f "${runtime_path}" ]]; then
+            echo "The bundled Windows libmpv runtime is missing." >&2
+            exit 1
+          fi
+          runtime_size="$(wc -c < "${runtime_path}")"
+          if (( runtime_size < 1000000 )); then
+            echo "The bundled Windows libmpv runtime was not materialized from Git LFS." >&2
+            exit 1
+          fi
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Configure optional desktop properties
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+          TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
+          MDBLIST_CLIENT_ID: ${{ secrets.MDBLIST_CLIENT_ID }}
+          NUVIO_SUPABASE_URL: ${{ secrets.NUVIO_SUPABASE_URL }}
+          NUVIO_SUPABASE_ANON_KEY: ${{ secrets.NUVIO_SUPABASE_ANON_KEY }}
+          NUVIO_SUPABASE_FALLBACK_URL: ${{ secrets.NUVIO_SUPABASE_FALLBACK_URL }}
+          SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
+        run: python .github/scripts/configure_local_properties.py
+
+      - name: Install WebView2 SDK
+        shell: pwsh
+        run: |
+          nuget install Microsoft.Web.WebView2 `
+            -Version $env:WEBVIEW2_VERSION `
+            -OutputDirectory "$env:RUNNER_TEMP\nuget" `
+            -DirectDownload `
+            -NonInteractive `
+            -NoCache
+
+          $webView2Root = Join-Path $env:RUNNER_TEMP "nuget\Microsoft.Web.WebView2.$env:WEBVIEW2_VERSION"
+          $loaderLibrary = Join-Path $webView2Root "build\native\x64\WebView2Loader.dll.lib"
+          if (-not (Test-Path $loaderLibrary)) {
+            throw "WebView2Loader.dll.lib was not found at $loaderLibrary"
+          }
+          "WEBVIEW2_ROOT=$webView2Root" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build Windows MSI and distributable
+        shell: pwsh
+        run: |
+          & .\gradlew.bat `
+            :composeApp:packageReleaseMsi `
+            :composeApp:createReleaseDistributable `
+            "-Pnuvio.webview2.dir=$env:WEBVIEW2_ROOT" `
+            "-Pcompose.desktop.packaging.checkJdkVendor=false" `
+            --no-configuration-cache `
+            --no-daemon `
+            --stacktrace
+          if ($LASTEXITCODE -ne 0) {
+            throw "Gradle Windows build failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Verify and package Windows artifacts
+        shell: pwsh
+        run: |
+          $msiRelativePath = "composeApp\build\compose\release-msis\Vortex-Windows-x64-$env:RELEASE_VERSION.msi"
+          if (-not (Test-Path $msiRelativePath)) {
+            throw "Expected MSI was not produced: $msiRelativePath"
+          }
+
+          $distDir = "composeApp\build\compose\binaries\main-release\app\Vortex"
+          if (-not (Test-Path (Join-Path $distDir "Vortex.exe"))) {
+            throw "Expected distributable Vortex.exe not found under $distDir"
+          }
+
+          $appJar = Get-ChildItem (Join-Path $distDir "app") -Filter "composeApp-desktop-*.jar" | Select-Object -First 1
+          if ($null -eq $appJar) {
+            throw "Desktop application JAR missing in $distDir\app"
+          }
+
+          $jarEntries = & jar tf $appJar.FullName
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not inspect desktop application JAR."
+          }
+          $requiredEntries = @(
+            "native/windows/player_bridge.dll",
+            "native/windows/libmpv-2.dll",
+            "native/windows/WebView2Loader.dll",
+            "native/windows/vcruntime140.dll",
+            "native/windows/msvcp140.dll",
+            "native/windows/runtime-files.txt",
+            "native/windows/nuvio_engine.dll"
+          )
+          foreach ($entry in $requiredEntries) {
+            if ($jarEntries -notcontains $entry) {
+              throw "Application JAR is missing $entry"
+            }
+          }
+
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item -LiteralPath $msiRelativePath -Destination "dist\Vortex-Windows-x64-$env:RELEASE_VERSION.msi" -Force
+          Compress-Archive -Path "$distDir\*" -DestinationPath "dist\Vortex-Windows-x64-$env:RELEASE_VERSION-portable.zip" -Force
+          Get-ChildItem dist | Format-Table Name, Length -AutoSize
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: vortex-desktop-${{ needs.metadata.outputs.version }}-windows-x64
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  macos:
+    name: macOS ${{ matrix.arch }}
+    if: inputs.target == 'all' || inputs.target == 'macos' || inputs.target == ''
+    needs: metadata
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    env:
+      LOCAL_PROPERTIES_BASE64: ${{ secrets.VORTEX_DESKTOP_LOCAL_PROPERTIES_BASE64 || secrets.NUVIO_DESKTOP_LOCAL_PROPERTIES_BASE64 }}
+      RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+      NUVIO_MACOS_NOTARY_KEYCHAIN_PROFILE: ''
+      NUVIO_MACOS_SIGNING_IDENTITY: ''
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          lfs: false
+
+      - name: Fetch macOS libmpv runtime
+        env:
+          MACOS_ARCH: ${{ matrix.arch }}
+        run: |
+          git lfs pull --include="composeApp/src/desktopMain/native/macos/runtime/${MACOS_ARCH}/**" --exclude=""
+          dylib_path="composeApp/src/desktopMain/native/macos/runtime/${MACOS_ARCH}/libmpv.2.dylib"
+          if [[ ! -f "${dylib_path}" ]]; then
+            echo "The bundled macOS libmpv runtime is missing: ${dylib_path}" >&2
+            exit 1
+          fi
+          dylib_size="$(wc -c < "${dylib_path}")"
+          if (( dylib_size < 1000000 )); then
+            echo "The bundled macOS libmpv runtime was not materialized from Git LFS." >&2
+            exit 1
+          fi
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Configure optional desktop properties
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+          TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
+          MDBLIST_CLIENT_ID: ${{ secrets.MDBLIST_CLIENT_ID }}
+          NUVIO_SUPABASE_URL: ${{ secrets.NUVIO_SUPABASE_URL }}
+          NUVIO_SUPABASE_ANON_KEY: ${{ secrets.NUVIO_SUPABASE_ANON_KEY }}
+          NUVIO_SUPABASE_FALLBACK_URL: ${{ secrets.NUVIO_SUPABASE_FALLBACK_URL }}
+          SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
+        run: python3 .github/scripts/configure_local_properties.py
+
+      - name: Build macOS DMG
+        env:
+          MACOS_ARCH: ${{ matrix.arch }}
+        run: |
+          ./gradlew \
+            :composeApp:packageReleaseDmg \
+            "-Pnuvio.macos.arch=${MACOS_ARCH}" \
+            -Pcompose.desktop.packaging.checkJdkVendor=false \
+            --no-configuration-cache \
+            --no-daemon \
+            --stacktrace
+
+      - name: Verify macOS DMG
+        env:
+          MACOS_ARCH: ${{ matrix.arch }}
+        run: |
+          dmg_path="composeApp/build/compose/release-dmgs/Vortex-macOS-${MACOS_ARCH}-${RELEASE_VERSION}.dmg"
+          if [[ ! -f "${dmg_path}" ]]; then
+            echo "Expected DMG was not produced: ${dmg_path}" >&2
+            ls -la composeApp/build/compose/release-dmgs 2>/dev/null || true
+            exit 1
+          fi
+          ls -lh "${dmg_path}"
+
+      - name: Upload macOS DMG
+        uses: actions/upload-artifact@v7
+        with:
+          name: vortex-desktop-${{ needs.metadata.outputs.version }}-macos-${{ matrix.arch }}
+          path: composeApp/build/compose/release-dmgs/Vortex-macOS-${{ matrix.arch }}-${{ needs.metadata.outputs.version }}.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+  linux:
+    name: Linux x64
+    if: inputs.target == 'all' || inputs.target == 'linux' || inputs.target == ''
+    needs: metadata
+    runs-on: ubuntu-24.04
+    env:
+      LOCAL_PROPERTIES_BASE64: ${{ secrets.VORTEX_DESKTOP_LOCAL_PROPERTIES_BASE64 || secrets.NUVIO_DESKTOP_LOCAL_PROPERTIES_BASE64 }}
+      RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+      APPIMAGE_TOOL_VERSION: 1.9.1
+      APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          lfs: false
+
+      - name: Install Linux build dependencies
+        run: bash ./scripts/linux/install-desktop-build-dependencies.sh fakeroot zsync
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Configure optional desktop properties
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+          TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
+          MDBLIST_CLIENT_ID: ${{ secrets.MDBLIST_CLIENT_ID }}
+          NUVIO_SUPABASE_URL: ${{ secrets.NUVIO_SUPABASE_URL }}
+          NUVIO_SUPABASE_ANON_KEY: ${{ secrets.NUVIO_SUPABASE_ANON_KEY }}
+          NUVIO_SUPABASE_FALLBACK_URL: ${{ secrets.NUVIO_SUPABASE_FALLBACK_URL }}
+          SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
+        run: python3 .github/scripts/configure_local_properties.py
+
+      - name: Prepare appimagetool and build Linux packages
+        run: |
+          set -euo pipefail
+          appimagetool_path="${RUNNER_TEMP}/appimagetool-x86_64.AppImage"
+          curl -fsSL -o "${appimagetool_path}" \
+            "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGE_TOOL_VERSION}/appimagetool-x86_64.AppImage"
+          actual_sha256="$(sha256sum "${appimagetool_path}" | awk '{print $1}')"
+          if [[ "${actual_sha256}" != "${APPIMAGETOOL_SHA256}" ]]; then
+            echo "appimagetool checksum mismatch." >&2
+            exit 1
+          fi
+          chmod +x "${appimagetool_path}"
+
+          export APPIMAGETOOL="${appimagetool_path}"
+          export APPIMAGE_WEBSITE_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+
+          ./gradlew \
+            :composeApp:packageReleaseDeb \
+            :composeApp:packageReleaseAppImage \
+            -Pcompose.desktop.packaging.checkJdkVendor=false \
+            --no-configuration-cache \
+            --no-daemon \
+            --stacktrace
+
+      - name: Collect and verify Linux packages
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+
+          deb_dir="composeApp/build/compose/binaries/main-release/deb"
+          mapfile -t debs < <(find "${deb_dir}" -maxdepth 1 -type f -name '*.deb' | sort)
+          if [[ "${#debs[@]}" -ne 1 ]]; then
+            echo "Expected exactly one .deb in ${deb_dir}, found ${#debs[@]}." >&2
+            ls -la "${deb_dir}" >&2 || true
+            exit 1
+          fi
+          deb_out="dist/Vortex-Linux-x86_64-${RELEASE_VERSION}.deb"
+          cp "${debs[0]}" "${deb_out}"
+          bash ./scripts/linux/verify-linux-deb.sh "${deb_out}"
+
+          appimage_src="composeApp/build/compose/release-appimages/Vortex-Linux-x86_64-${RELEASE_VERSION}.AppImage"
+          if [[ ! -f "${appimage_src}" ]]; then
+            echo "Expected AppImage was not produced: ${appimage_src}" >&2
+            exit 1
+          fi
+          appimage_out="dist/Vortex-Linux-x86_64-${RELEASE_VERSION}.AppImage"
+          cp "${appimage_src}" "${appimage_out}"
+          chmod +x "${appimage_out}"
+
+          ls -lh dist
+
+      - name: Upload Linux packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: vortex-desktop-${{ needs.metadata.outputs.version }}-linux-x64
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  telegram:
+    name: Post builds to Telegram
+    needs: [metadata, windows, macos, linux]
+    if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out publish scripts
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: Download built desktop packages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: vortex-desktop-${{ needs.metadata.outputs.version }}-*
+          path: packages
+          merge-multiple: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Pyrofork for Telegram upload
+        run: python3 -m pip install --quiet pyrofork TgCrypto-pyrofork
+
+      - name: Publish desktop builds to Telegram
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_THREAD_ID: ${{ secrets.TELEGRAM_THREAD_ID }}
+          VERSION_NAME: ${{ needs.metadata.outputs.version }}
+          VERSION_CODE: ${{ needs.metadata.outputs.version_code }}
+          COMMIT_SHA: ${{ github.sha }}
+          CHANGELOG_TEXT: ${{ needs.metadata.outputs.changelog_text }}
+          IS_RELEASE: ${{ needs.metadata.outputs.is_release }}
+          BUILD_RESULTS: windows=${{ needs.windows.result }} | macos=${{ needs.macos.result }} | linux=${{ needs.linux.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PACKAGES_DIR: packages
+        run: |
+          missing=()
+          [ -z "$TELEGRAM_API_ID" ] && missing+=("TELEGRAM_API_ID")
+          [ -z "$TELEGRAM_API_HASH" ] && missing+=("TELEGRAM_API_HASH")
+          [ -z "$TELEGRAM_BOT_TOKEN" ] && missing+=("TELEGRAM_BOT_TOKEN")
+          [ -z "$TELEGRAM_CHAT_ID" ] && missing+=("TELEGRAM_CHAT_ID")
+
+          if [ ${#missing[@]} -eq 4 ]; then
+            echo "::warning::Telegram secrets are not set. Skipping Telegram publish."
+            exit 0
+          elif [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::Missing Telegram secret(s): ${missing[*]}" >&2
+            exit 1
+          fi
+
+          shopt -s nullglob
+          found=(packages/*)
+          if [ ${#found[@]} -eq 0 ]; then
+            echo "::error::No platform packages were produced to upload." >&2
+            exit 1
+          fi
+
+          python3 .github/scripts/publish_telegram.py

@@ -59,13 +59,13 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=linux-shortcut-definition.sh
 source "$script_dir/linux-shortcut-definition.sh"
 
-work_dir="$(mktemp -d "${TMPDIR:-/tmp}/nuvio-appimage.XXXXXX")"
+work_dir="$(mktemp -d "${TMPDIR:-/tmp}/vortex-appimage.XXXXXX")"
 cleanup() {
     rm -rf "$work_dir"
 }
 trap cleanup EXIT
 
-app_dir="$work_dir/Nuvio.AppDir"
+app_dir="$work_dir/${NUVIO_LINUX_SHORTCUT_NAME}.AppDir"
 mkdir -p "$app_dir"
 cp -a "$app_root"/. "$app_dir/"
 
@@ -78,9 +78,12 @@ if [[ -n "$update_information" ]]; then
     printf 'X-AppImage-UpdateInformation=%s\n' "$update_information" >> "$desktop_file"
 fi
 
-icon_source="$app_dir/lib/Nuvio.png"
+icon_source="$app_dir/lib/Vortex.png"
 if [[ ! -f "$icon_source" ]]; then
-    echo "Expected AppImage icon at $icon_source" >&2
+    icon_source="$app_dir/lib/Nuvio.png"
+fi
+if [[ ! -f "$icon_source" ]]; then
+    echo "Expected AppImage icon at $app_dir/lib/Vortex.png (or Nuvio.png)" >&2
     exit 1
 fi
 cp "$icon_source" "$app_dir/${NUVIO_LINUX_SHORTCUT_NAME}.png"
@@ -90,7 +93,13 @@ cat > "$app_dir/AppRun" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-executable_path="$here/bin/Nuvio"
+executable_path="$here/bin/Vortex"
+if [[ ! -x "$executable_path" ]]; then
+    executable_path="$here/bin/vortex"
+fi
+if [[ ! -x "$executable_path" ]]; then
+    executable_path="$here/bin/Nuvio"
+fi
 if [[ ! -x "$executable_path" ]]; then
     executable_path="$here/bin/nuvio"
 fi
